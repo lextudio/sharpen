@@ -9,15 +9,15 @@ public interface Map<K, V> {
 	bool ContainsKey(object key);
 	bool ContainsValue(object value);
 	V Get(object key);
-	V GetOrDefault(object key, V other);
+	V GetOrDefault(object key, V other) => ContainsKey(key) ? Get(key) : other;
 	V Put(K key, V value);
-	V PutIfAbsent(K key, V value);
-	void PutAll<K1, V1>(Map<K1, V1> m) where K1 : K where V1 : V;
+	V PutIfAbsent(K key, V value) { V now = Get(key); if (now == null) Put(key, value); return now; }
+	void PutAll<K1, V1>(Map<K1, V1> m) { foreach (Map.Entry<K1, V1> e in m.EntrySet()) Put((K)(object)e.GetKey(), (V)(object)e.GetValue()); }
 	V Remove(object key);
-	bool Remove(object key, object value);
-	bool Replace(K key, V before, V after);
-	V ComputeIfAbsent(K key, Function<K, V> make);
-	V ComputeIfPresent(K key, BiFunction<K, V, V> change);
+	bool Remove(object key, object value) { if (!ContainsKey(key) || !object.Equals(Get(key), value)) return false; Remove(key); return true; }
+	bool Replace(K key, V before, V after) { if (!ContainsKey(key) || !object.Equals(Get(key), before)) return false; Put(key, after); return true; }
+	V ComputeIfAbsent(K key, Function<K, V> make) { V now = Get(key); if (now == null && (now = make.Apply(key)) != null) Put(key, now); return now; }
+	V ComputeIfPresent(K key, BiFunction<K, V, V> change) { V now = Get(key); if (now == null) return default; V next = change.Apply(key, now); if (next == null) Remove(key); else Put(key, next); return next; }
 	void Clear();
 	Set<K> KeySet();
 	Collection<V> Values();
@@ -28,7 +28,7 @@ public static class Map {
 	public interface Entry<K, V> { K GetKey(); V GetValue(); V SetValue(V value); }
 }
 
-public interface SortedMap<K, V> : Map<K, V> { K FirstKey(); K LastKey(); }
+public interface SortedMap<K, V> : Map<K, V> { K FirstKey(); K LastKey(); Comparator<K> Comparator() => null; }
 public interface NavigableMap<K, V> : SortedMap<K, V> { NavigableSet<K> DescendingKeySet(); }
 public interface ConcurrentMap<K, V> : Map<K, V> { }
 
@@ -53,8 +53,8 @@ public abstract class AbstractMap<K, V> : Map<K, V> {
 		if (now == null) Put(key, value);
 		return now;
 	}
-	public virtual void PutAll<K1, V1>(Map<K1, V1> m) where K1 : K where V1 : V {
-		foreach (Map.Entry<K1, V1> e in m.EntrySet()) Put(e.GetKey(), e.GetValue());
+	public virtual void PutAll<K1, V1>(Map<K1, V1> m) {
+		foreach (Map.Entry<K1, V1> e in m.EntrySet()) Put((K)(object)e.GetKey(), (V)(object)e.GetValue());
 	}
 	public virtual V Remove(object key) {
 		for (Iterator<Map.Entry<K, V>> i = EntrySet().Iterator(); i.HasNext(); ) {
@@ -224,7 +224,7 @@ public class HashMap<K, V> : AbstractMap<K, V> {
 		if (RemoveEldestEntry(first)) Remove(first.key);
 		return default;
 	}
-	protected internal virtual bool RemoveEldestEntry(Map.Entry<K, V> eldest) => false;
+	protected virtual bool RemoveEldestEntry(Map.Entry<K, V> eldest) => false;
 	public override V Remove(object key) {
 		int hash = Hash(key), at = hash & (table.Length - 1);
 		for (MapEntry<K, V> e = table[at], before = null; e != null; before = e, e = e.next) {
@@ -278,7 +278,43 @@ public class LinkedHashMap<K, V> : HashMap<K, V> {
 	public LinkedHashMap(int capacity, float load, bool byAccess) : base(capacity, byAccess) { }
 }
 
-public class Properties : HashMap<object, object> { }
+public class Properties : HashMap<object, object> {
+	public virtual string GetProperty(string key) => Get(key) as string;
+	public virtual string GetProperty(string key, string other) => GetProperty(key) ?? other;
+	public virtual object SetProperty(string key, string value) => Put(key, value);
+	public virtual Set<string> StringPropertyNames() {
+		HashSet<string> all = new();
+		foreach (Map.Entry<object, object> e in EntrySet()) if (e.GetKey() is string s && e.GetValue() is string) all.Add(s);
+		return all;
+	}
+	/// <summary>Reads lines of the form key = value, with the comments and escapes of Java.</summary>
+	public virtual void Load(InputStream @in) => Load(new BufferedReader(new InputStreamReader(@in, StandardCharsets.ISO_8859_1)));
+	public virtual void Load(Reader from) {
+		BufferedReader r = from as BufferedReader ?? new BufferedReader(from);
+		while (r.ReadLine() is { } line) {
+			line = line.TrimStart();
+			if (line.Length == 0 || line[0] is '#' or '!') continue;
+			while (line.Length - line.TrimEnd('\\').Length is var n && n % 2 == 1) line = line[..^1] + (r.ReadLine() ?? "").TrimStart();
+			int at = 0;
+			System.Text.StringBuilder key = new(), value = new();
+			while (at < line.Length && !(line[at] is '=' or ':' || char.IsWhiteSpace(line[at]))) Take(line, ref at, key);
+			while (at < line.Length && char.IsWhiteSpace(line[at])) at++;
+			if (at < line.Length && line[at] is '=' or ':') at++;
+			while (at < line.Length && char.IsWhiteSpace(line[at])) at++;
+			while (at < line.Length) Take(line, ref at, value);
+			Put(key.ToString(), value.ToString());
+		}
+	}
+	private static void Take(string line, ref int at, System.Text.StringBuilder into) {
+		char c = line[at++];
+		if (c == '\\' && at < line.Length) {
+			c = line[at++];
+			if (c == 'u' && at + 4 <= line.Length) (c, at) = ((char)System.Convert.ToInt32(line.Substring(at, 4), 16), at + 4);
+			else c = c switch { 't' => '\t', 'n' => '\n', 'r' => '\r', 'f' => '\f', _ => c };
+		}
+		into.Append(c);
+	}
+}
 
 public class ConcurrentHashMap<K, V> : AbstractMap<K, V>, ConcurrentMap<K, V> {
 	private readonly System.Collections.Concurrent.ConcurrentDictionary<K, V> all = new();
@@ -371,7 +407,8 @@ public class TreeMap<K, V> : AbstractMap<K, V>, NavigableMap<K, V> {
 		}
 		return ~low;
 	}
-	private int Compare(K a, object b) => order != null ? order.Compare(a, (K)b) : Comparator.Natural(a, b);
+	public virtual Comparator<K> Comparator() => order;
+	private int Compare(K a, object b) => order != null ? order.Compare(a, (K)b) : Sharpen.Comparator.Natural(a, b);
 	private K At(int i) => i >= 0 && i < all.Count ? all[i].key : default;
 	public override int Size() => all.Count;
 	public override bool ContainsKey(object key) => Find(key) >= 0;
@@ -428,7 +465,10 @@ public class TreeMap<K, V> : AbstractMap<K, V>, NavigableMap<K, V> {
 	}
 }
 
-public class EnumMap<K, V>(System.Type type) : TreeMap<K, V> { }
+public class EnumMap<K, V> : TreeMap<K, V> {
+	public EnumMap(System.Type type) { }
+	public EnumMap(Map<K, V> m) : base(m) { }
+}
 
 public static class Collections {
 	/// <summary>A list of a subclass is not a list of the class in C#, so it gets a copy.</summary>
@@ -479,6 +519,57 @@ public static class Collections {
 		public override E Remove(int index) { lock (this) return all.Remove(index); }
 		public override bool Remove(object o) { lock (this) return all.Remove(o); }
 		public override void Clear() { lock (this) all.Clear(); }
+	}
+	private sealed class NavigableSetView<E>(NavigableSet<E> all) : AbstractSet<E>, NavigableSet<E> {
+		public override int Size() => all.Size();
+		public override bool Contains(object o) => all.Contains(o);
+		public override bool Add(E e) => throw new System.NotSupportedException();
+		public override bool Remove(object o) => throw new System.NotSupportedException();
+		public override void Clear() => throw new System.NotSupportedException();
+		public override Iterator<E> Iterator() => new ViewIterator<E, E>(all.Iterator());
+		public E First() => all.First();
+		public E Last() => all.Last();
+		public E Ceiling(E e) => all.Ceiling(e);
+		public E Floor(E e) => all.Floor(e);
+		public E Higher(E e) => all.Higher(e);
+		public E Lower(E e) => all.Lower(e);
+		public Iterator<E> DescendingIterator() => new ViewIterator<E, E>(all.DescendingIterator());
+	}
+	private sealed class SortedMapView<K, V>(SortedMap<K, V> map) : AbstractMap<K, V>, NavigableMap<K, V> {
+		public override int Size() => map.Size();
+		public override bool ContainsKey(object key) => map.ContainsKey(key);
+		public override V Get(object key) => map.Get(key);
+		public override V Put(K key, V value) => throw new System.NotSupportedException();
+		public override V Remove(object key) => throw new System.NotSupportedException();
+		public override Set<Map.Entry<K, V>> EntrySet() => new SetView<Map.Entry<K, V>, Map.Entry<K, V>>(map.EntrySet());
+		public K FirstKey() => map.FirstKey();
+		public K LastKey() => map.LastKey();
+		public Comparator<K> Comparator() => map.Comparator();
+		public NavigableSet<K> DescendingKeySet() => ((NavigableMap<K, V>)map).DescendingKeySet();
+	}
+	private sealed class LockedSet<E>(Set<E> all) : AbstractSet<E> {
+		public override int Size() { lock (this) return all.Size(); }
+		public override bool Contains(object o) { lock (this) return all.Contains(o); }
+		public override bool Add(E e) { lock (this) return all.Add(e); }
+		public override bool Remove(object o) { lock (this) return all.Remove(o); }
+		public override void Clear() { lock (this) all.Clear(); }
+		public override Iterator<E> Iterator() => all.Iterator();
+	}
+	private sealed class NoIterator<E> : Iterator<E> {
+		public bool HasNext() => false;
+		public E Next() => throw new NoSuchElementException();
+	}
+	public static Set<E> SynchronizedSet<E>(Set<E> s) => new LockedSet<E>(s);
+	public static NavigableSet<E> UnmodifiableNavigableSet<E>(NavigableSet<E> s) => new NavigableSetView<E>(s);
+	public static NavigableMap<K, V> UnmodifiableNavigableMap<K, V>(NavigableMap<K, V> m) => new SortedMapView<K, V>(m);
+	public static SortedMap<K, V> UnmodifiableSortedMap<K, V>(SortedMap<K, V> m) => new SortedMapView<K, V>(m);
+	public static NavigableSet<E> EmptyNavigableSet<E>() => new NavigableSetView<E>(new TreeSet<E>());
+	public static NavigableMap<K, V> EmptyNavigableMap<K, V>() => new SortedMapView<K, V>(new TreeMap<K, V>());
+	public static SortedMap<K, V> EmptySortedMap<K, V>() => new SortedMapView<K, V>(new TreeMap<K, V>());
+	public static Iterator<E> EmptyIterator<E>() => new NoIterator<E>();
+	public static bool Disjoint<A, B>(Collection<A> a, Collection<B> b) {
+		foreach (A e in a) if (b.Contains(e)) return false;
+		return true;
 	}
 	private sealed class None<E> : Enumeration<E> {
 		public bool HasMoreElements() => false;
@@ -589,6 +680,7 @@ public static class Arrays {
 	public static void Sort<T>(T[] a) => Sort(a, 0, a.Length, null);
 	public static void Sort<T>(T[] a, Comparator<T> c) => Sort(a, 0, a.Length, c);
 	public static void Sort<T>(T[] a, int from, int to, Comparator<T> c) => a.Skip(from).Take(to - from).OrderBy(e => e, Comparator.ToNet(c)).ToArray().CopyTo(a, from);
+	public static int BinarySearch<T>(T[] a, T key, Comparator<T> order) => System.Array.BinarySearch(a, key, Comparator.ToNet(order));
 	public static int BinarySearch(long[] a, long key) => System.Array.BinarySearch(a, key);
 	public static string ToString<T>(T[] a) => a == null ? "null" : "[" + string.Join(", ", a.Select(e => e is byte b ? ((sbyte)b).ToString() : Strings.Of(e))) + "]";
 }
@@ -600,6 +692,7 @@ public static class Objects {
 	public static int Hash(params object[] all) => Arrays.HashCode(all);
 	public static int HashCode(object o) => o?.GetHashCode() ?? 0;
 	public static string ToString(object o) => Strings.Of(o);
+	public static string ToString(object o, string other) => o == null ? other : Strings.Of(o);
 	public static T RequireNonNull<T>(T o) => o == null ? throw new System.NullReferenceException() : o;
 	public static T RequireNonNull<T>(T o, string message) => o == null ? throw new System.NullReferenceException(message) : o;
 	public static T RequireNonNull<T>(T o, Supplier<string> message) => o == null ? throw new System.NullReferenceException(message.Get()) : o;
@@ -614,6 +707,8 @@ public sealed class Optional<T> {
 	public T Get() => value == null ? throw new NoSuchElementException("No value present") : value;
 	public T OrElse(T other) => value == null ? other : value;
 	public T OrElseThrow() => Get();
+	public Optional<R> Map<R>(Function<T, R> f) => new(value == null ? default : f.Apply(value));
+	public void IfPresent(Consumer<T> action) { if (value != null) action.Accept(value); }
 	public override bool Equals(object o) => o is Optional<T> other && object.Equals(value, other.value);
 	public override int GetHashCode() => value?.GetHashCode() ?? 0;
 }
@@ -624,6 +719,9 @@ public static class Optional {
 }
 public sealed class OptionalInt(int? value) {
 	public int OrElse(int other) => value ?? other;
+	public bool IsPresent() => value != null;
+	public int GetAsInt() => value ?? throw new NoSuchElementException("No value present");
+	public int OrElseThrow<X>(Supplier<X> make) where X : System.Exception => value ?? throw make.Get();
 }
 
 public class Stream<T>(Net.IEnumerable<T> all) : AutoCloseable {
@@ -671,6 +769,12 @@ public static class StreamSupport {
 public sealed class IntStream(Net.IEnumerable<int> all) {
 	internal readonly Net.IEnumerable<int> all = all;
 	public IntStream Map(IntUnaryOperator f) => new(all.Select(f.ApplyAsInt));
+	public static IntStream RangeClosed(int from, int to) => new(Enumerable.Range(from, System.Math.Max(0, to - from + 1)));
+	public Stream<int?> Boxed() => new(all.Cast<int?>());
+	public int[] ToArray() => all.ToArray();
+	public IntStream Filter(IntPredicate p) => new(all.Where(p.Test));
+	public OptionalInt FindFirst() => new(all.Cast<int?>().FirstOrDefault());
+	public OptionalInt Min() => new(all.Cast<int?>().Min());
 	public OptionalInt Max() => new(all.Cast<int?>().Max());
 	public int Sum() => all.Aggregate(0, (a, b) => a + b);
 }

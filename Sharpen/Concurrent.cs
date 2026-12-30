@@ -7,6 +7,7 @@ namespace Sharpen;
 public static class Monitors {
 	public static void Wait(object o) => Monitor.Wait(o);
 	public static void Wait(object o, long millis) => Monitor.Wait(o, millis == 0 ? Timeout.Infinite : (int)System.Math.Min(millis, int.MaxValue));
+	public static void Wait(object o, long millis, int nanos) => Wait(o, nanos > 0 ? millis + 1 : millis);
 	public static void Notify(object o) => Monitor.Pulse(o);
 	public static void NotifyAll(object o) => Monitor.PulseAll(o);
 }
@@ -28,6 +29,11 @@ public class Thread : Runnable {
 	public Thread(Runnable body) : this() => this.body = body;
 	public Thread(Runnable body, string name) : this(body) => SetName(name);
 	public Thread(string name) : this() => SetName(name);
+	public const int MIN_PRIORITY = 1, NORM_PRIORITY = 5, MAX_PRIORITY = 10;
+	public Thread(ThreadGroup group, Runnable body, string name) : this(body, name) { }
+	public static bool HoldsLock(object o) => Monitor.IsEntered(o);
+	public bool IsDaemon() => thread.IsBackground;
+	public int GetPriority() => NORM_PRIORITY;
 	public Thread(ThreadGroup group, string name) : this() => SetName(name);
 	private Thread(System.Threading.Thread thread) => this.thread = thread;
 
@@ -80,13 +86,13 @@ public class Thread : Runnable {
 public class ThreadLocal<T> {
 	private readonly System.Threading.ThreadLocal<T> local;
 	public ThreadLocal() => local = new(() => InitialValue());
-	protected internal virtual T InitialValue() => default;
+	protected virtual T InitialValue() => default;
 	public virtual T Get() => local.Value;
 	public virtual void Set(T value) => local.Value = value;
 	public virtual void Remove() => local.Value = InitialValue();
 }
 public static class ThreadLocal {
-	private sealed class With<T>(Supplier<T> supply) : ThreadLocal<T> { protected internal override T InitialValue() => supply.Get(); }
+	private sealed class With<T>(Supplier<T> supply) : ThreadLocal<T> { protected override T InitialValue() => supply.Get(); }
 	public static ThreadLocal<T> WithInitial<T>(Supplier<T> supply) => new With<T>(supply);
 }
 public class InheritableThreadLocal<T> : ThreadLocal<T> {
@@ -130,6 +136,10 @@ public class AtomicLong(long value) {
 	public AtomicLong() : this(0) { }
 	public long Get() => Volatile.Read(ref now);
 	public void Set(long value) => Volatile.Write(ref now, value);
+	public long GetAndSet(long n) => Interlocked.Exchange(ref now, n);
+	public long GetAndIncrement() => Interlocked.Increment(ref now) - 1;
+	public long GetAndAdd(long n) => Interlocked.Add(ref now, n) - n;
+	public long DecrementAndGet() => Interlocked.Decrement(ref now);
 	public long AddAndGet(long n) => Interlocked.Add(ref now, n);
 	public long IncrementAndGet() => Interlocked.Increment(ref now);
 	public bool CompareAndSet(long before, long after) => Interlocked.CompareExchange(ref now, after, before) == before;
@@ -162,7 +172,8 @@ public class AtomicReferenceArray<E>(int length) {
 	public bool CompareAndSet(int i, E before, E after) => ReferenceEquals(Interlocked.CompareExchange(ref all[i], after, before), before);
 }
 
-public interface Lock { void Lock(); bool TryLock(); void Unlock(); }
+public interface Lock { void Lock(); bool TryLock(); void Unlock(); Condition NewCondition() => throw new System.NotSupportedException(); }
+public interface Condition { void Await(); bool Await(long time, TimeUnit unit); void Signal(); void SignalAll(); }
 public class ReentrantLock : Lock {
 	private readonly object monitor = new();
 	private int count, waiting;
@@ -181,6 +192,22 @@ public class ReentrantLock : Lock {
 		}
 		count++;
 	}
+	/// <summary>All conditions of a lock share its monitor, so that each signal wakes all who wait.</summary>
+	private sealed class Condition_(ReentrantLock of) : Condition {
+		public void Await() => Await(-1, null);
+		public bool Await(long time, TimeUnit unit) {
+			int held = of.count;
+			of.count = 0;
+			try {
+				return Monitor.Wait(of.monitor, unit == null ? Timeout.Infinite : unit.Wait(time));
+			} finally {
+				of.count = held;
+			}
+		}
+		public void Signal() => SignalAll();
+		public void SignalAll() => Monitor.PulseAll(of.monitor);
+	}
+	public virtual Condition NewCondition() => new Condition_(this);
 	public virtual int GetQueueLength() => Volatile.Read(ref waiting);
 	public virtual bool HasQueuedThread(Thread t) => GetQueueLength() > 0;
 	public virtual bool TryLock() {
@@ -200,6 +227,7 @@ public class ReentrantReadWriteLock(bool fair = false) : ReadWriteLock {
 	private readonly ReaderWriterLockSlim rw = new(LockRecursionPolicy.SupportsRecursion);
 	public ReadLock_ ReadLock() => new(rw);
 	public WriteLock_ WriteLock() => new(rw);
+	public int GetReadHoldCount() => rw.RecursiveReadCount;
 	Lock ReadWriteLock.ReadLock() => ReadLock();
 	Lock ReadWriteLock.WriteLock() => WriteLock();
 	public sealed class ReadLock_(ReaderWriterLockSlim rw) : Lock { public void Lock() => rw.EnterReadLock(); public bool TryLock() => rw.TryEnterReadLock(0); public void Unlock() => rw.ExitReadLock(); }
@@ -236,7 +264,8 @@ public class TimeUnit : Enum {
 
 public class TimeoutException : System.Exception { public TimeoutException() { } public TimeoutException(string message) : base(message) { } }
 public class ExecutionException(string message, System.Exception cause) : System.Exception(message, cause) { public ExecutionException(System.Exception cause) : this(Throwables.TextOf(cause), cause) { } }
-public class CancellationException : System.InvalidOperationException { }
+public class CancellationException : System.InvalidOperationException { public CancellationException() { } public CancellationException(string message) : base(message) { } }
+public class CompletionException(System.Exception cause) : RuntimeException(cause?.Message, cause) { }
 public class RejectedExecutionException : RuntimeException { }
 
 public interface Future<out V> {
@@ -293,6 +322,16 @@ public class CompletableFuture<T> : Future<T> {
 	private readonly Task<T> task;
 	private readonly CancellationTokenSource cancel = new();
 	internal CompletableFuture(Task<T> task) => this.task = task;
+	private readonly TaskCompletionSource<T> source;
+	public CompletableFuture() : this(new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously)) { }
+	private CompletableFuture(TaskCompletionSource<T> source) : this(source.Task) => this.source = source;
+	public bool Complete(T value) => source.TrySetResult(value);
+	public bool CompleteExceptionally(System.Exception e) => source.TrySetException(e);
+	public T GetNow(T absent) {
+		if (!IsDone()) return absent;
+		if (IsCancelled()) throw new CancellationException();
+		return task.IsFaulted ? throw new CompletionException(task.Exception.InnerException) : task.Result;
+	}
 	private Task<T> Task => cancel.IsCancellationRequested && !task.IsCompleted ? System.Threading.Tasks.Task.FromCanceled<T>(cancel.Token) : task;
 	public bool Cancel(bool interrupt) {
 		cancel.Cancel();
@@ -327,13 +366,19 @@ public sealed class ExecutorLambda(System.Action<Runnable> body) : Executor { pu
 public interface ExecutorService : Executor {
 	Future<T> Submit<T>(Callable<T> body);
 	Future<object> Submit(Runnable body);
+	Future<T> Submit<T>(Runnable body, T result) => Submit(new CallableLambda<T>(() => { body.Run(); return result; }));
 	void Shutdown();
 	List<Runnable> ShutdownNow();
 	bool IsShutdown();
 	bool IsTerminated();
 	bool AwaitTermination(long time, TimeUnit unit);
 }
-public interface ScheduledExecutorService : ExecutorService { }
+public interface ScheduledExecutorService : ExecutorService {
+	ScheduledFuture<object> Schedule(Runnable body, long delay, TimeUnit unit);
+	ScheduledFuture<object> ScheduleWithFixedDelay(Runnable body, long first, long delay, TimeUnit unit);
+	ScheduledFuture<object> ScheduleAtFixedRate(Runnable body, long first, long every, TimeUnit unit) => ScheduleWithFixedDelay(body, first, every, unit);
+}
+public interface RejectedExecutionHandler { void RejectedExecution(Runnable r, ThreadPoolExecutor of); }
 
 /// <summary>Starts threads as work comes, up to a limit; an idle one ends after a time.</summary>
 public class ThreadPoolExecutor : ExecutorService {
@@ -347,8 +392,25 @@ public class ThreadPoolExecutor : ExecutorService {
 	private long count;
 	private bool ending;
 	protected bool dropLater;
+	private bool told;
+	private readonly RejectedExecutionHandler rejected;
 
-	public ThreadPoolExecutor(int core, int limit, long keep, TimeUnit unit, BlockingQueue<Runnable> queue, ThreadFactory factory) => (this.core, this.limit, idle, this.factory) = (core, queue is null ? limit : System.Math.Max(1, core), unit.Wait(keep), factory);
+	public class CallerRunsPolicy : RejectedExecutionHandler { public void RejectedExecution(Runnable r, ThreadPoolExecutor of) { if (!of.IsShutdown()) r.Run(); } }
+	public ThreadPoolExecutor(int core, int limit, long keep, TimeUnit unit, BlockingQueue<Runnable> queue) : this(core, limit, keep, unit, queue, Executors.DefaultThreadFactory()) { }
+	public ThreadPoolExecutor(int core, int limit, long keep, TimeUnit unit, BlockingQueue<Runnable> queue, RejectedExecutionHandler rejected) : this(core, limit, keep, unit, queue, Executors.DefaultThreadFactory(), rejected) { }
+	public ThreadPoolExecutor(int core, int limit, long keep, TimeUnit unit, BlockingQueue<Runnable> queue, ThreadFactory factory, RejectedExecutionHandler rejected) : this(core, limit, keep, unit, queue, factory) => this.rejected = rejected;
+	/// <summary>Called once, when the last thread has ended.</summary>
+	protected virtual void Terminated() { }
+	public virtual bool IsTerminating() { lock (gate) return ending && threads.Count > 0; }
+	private void TellEnd() {
+		lock (gate) {
+			if (!ending || threads.Count > 0 || told) return;
+			told = true;
+		}
+		Terminated();
+	}
+
+	public ThreadPoolExecutor(int core, int limit, long keep, TimeUnit unit, BlockingQueue<Runnable> queue, ThreadFactory factory) => (this.core, this.limit, idle, this.factory) = (core, queue is null or SynchronousQueue<Runnable> ? limit : System.Math.Max(1, core), unit.Wait(keep), factory);
 	public virtual void SetThreadFactory(ThreadFactory f) => factory = f;
 	public virtual int PrestartAllCoreThreads() {
 		lock (gate) {
@@ -375,7 +437,8 @@ public class ThreadPoolExecutor : ExecutorService {
 	private void Loop() {
 		Thread me = Thread.CurrentThread();
 		while (true) {
-			Runnable body;
+			Runnable body = null;
+			bool last = false;
 			lock (gate) {
 				free++;
 				try {
@@ -397,13 +460,18 @@ public class ThreadPoolExecutor : ExecutorService {
 						if (more || waiting.Count > 0) continue;
 						threads.Remove(me);
 						Monitor.PulseAll(gate);
-						return;
+						last = true;
+						break;
 					}
 				} catch (ThreadInterruptedException) {
 					continue;
 				} finally {
 					free--;
 				}
+			}
+			if (last) {
+				TellEnd();
+				return;
 			}
 			try {
 				body.Run();
@@ -413,7 +481,13 @@ public class ThreadPoolExecutor : ExecutorService {
 			Thread.Interrupted();
 		}
 	}
-	public virtual void Execute(Runnable r) => Add(r, 0);
+	public virtual void Execute(Runnable r) {
+		try {
+			Add(r, 0);
+		} catch (RejectedExecutionException) when (rejected != null) {
+			rejected.RejectedExecution(r, this);
+		}
+	}
 	public virtual Future<T> Submit<T>(Callable<T> body) {
 		FutureTask<T> task = new(body);
 		Add(task, 0);
@@ -425,16 +499,18 @@ public class ThreadPoolExecutor : ExecutorService {
 			ending = true;
 			Monitor.PulseAll(gate);
 		}
+		TellEnd();
 	}
 	public virtual List<Runnable> ShutdownNow() {
+		ArrayList<Runnable> left = new();
 		lock (gate) {
-			ArrayList<Runnable> left = new();
 			while (waiting.TryDequeue(out Work w, out _)) left.Add(w.Body);
 			ending = true;
 			foreach (Thread t in threads) t.Interrupt();
 			Monitor.PulseAll(gate);
-			return left;
 		}
+		TellEnd();
+		return left;
 	}
 	public virtual bool IsShutdown() { lock (gate) return ending; }
 	public virtual bool IsTerminated() { lock (gate) return ending && threads.Count == 0; }
@@ -490,6 +566,8 @@ public class Runtime {
 	public virtual void AddShutdownHook(Thread t) => System.AppDomain.CurrentDomain.ProcessExit += (_, _) => t.Run();
 	public virtual int AvailableProcessors() => System.Environment.ProcessorCount;
 	public virtual long MaxMemory() => System.GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+	public virtual Process Exec(string command) => new ProcessBuilder(command.Split(' ', System.StringSplitOptions.RemoveEmptyEntries)).Start();
+	public virtual Process Exec(string[] command) => new ProcessBuilder(command).Start();
 	public virtual Process Exec(string[] command, string[] environment, File directory) {
 		ProcessBuilder b = new(command);
 		b.Directory(directory);
@@ -510,6 +588,7 @@ public class Process(System.Diagnostics.Process process) {
 			process.Kill();
 		} catch (System.InvalidOperationException) { }
 	}
+	public virtual bool IsAlive() => !process.HasExited;
 	public virtual int ExitValue() => process.HasExited ? process.ExitCode : throw new IllegalThreadStateException();
 	public virtual InputStream GetInputStream() => new NetInputStream(process.StandardOutput.BaseStream);
 	public virtual InputStream GetErrorStream() => new NetInputStream(process.StandardError.BaseStream);
@@ -530,6 +609,8 @@ public class ProcessBuilder(params string[] command) {
 		foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables()) all.Put((string)e.Key, (string)e.Value);
 		return all;
 	}
+	public ProcessBuilder(List<string> c) : this(c.ToArray(System.Array.Empty<string>())) { }
+	public virtual List<string> Command() => Arrays.AsList(command);
 	public virtual ProcessBuilder Command(List<string> c) { command = c.ToArray(System.Array.Empty<string>()); return this; }
 	public virtual ProcessBuilder Directory(File d) { directory = d; return this; }
 	public virtual Map<string, string> Environment() => environment;

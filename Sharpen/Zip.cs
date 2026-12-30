@@ -42,6 +42,16 @@ public class ZipException(string message) : System.IO.IOException(message) { }
 
 /// <summary>Compresses with zlib of .NET.</summary>
 public class Deflater(int level, bool raw) {
+	public const int NO_FLUSH = 0, SYNC_FLUSH = 2, FULL_FLUSH = 3;
+	private bool pending;
+	/// <summary>With a flush all that was given comes out, so that the other side can read it.</summary>
+	public virtual int Deflate(byte[] b, int off, int len, int flush) {
+		if (flush != NO_FLUSH && pending) {
+			Zip.Flush();
+			pending = false;
+		}
+		return Deflate(b, off, len);
+	}
 	public const int NO_COMPRESSION = 0, BEST_SPEED = 1, BEST_COMPRESSION = 9, DEFAULT_COMPRESSION = -1;
 	private readonly System.IO.MemoryStream made = new();
 	private System.IO.Stream zip;
@@ -55,7 +65,7 @@ public class Deflater(int level, bool raw) {
 		return raw ? new DeflateStream(made, options, true) : new ZLibStream(made, options, true);
 	}
 	public virtual void SetInput(byte[] b) => SetInput(b, 0, b.Length);
-	public virtual void SetInput(byte[] b, int off, int len) => Zip.Write(b, off, len);
+	public virtual void SetInput(byte[] b, int off, int len) { Zip.Write(b, off, len); pending = true; }
 	public virtual void Finish() => ending = true;
 	/// <summary>What was given is taken at once.</summary>
 	public virtual bool NeedsInput() => true;
@@ -422,7 +432,7 @@ public class InflaterInputStream(InputStream @in, Inflater inf, int size) : Filt
 	private bool eof;
 	public InflaterInputStream(InputStream @in) : this(@in, new Inflater()) { }
 	public InflaterInputStream(InputStream @in, Inflater inf) : this(@in, inf, 512) { }
-	protected internal virtual void Fill() {
+	protected virtual void Fill() {
 		len = @in.Read(buf, 0, buf.Length);
 		if (len <= 0) throw new System.IO.EndOfStreamException("Unexpected end of ZLIB input stream");
 		inf.SetInput(buf, 0, len);

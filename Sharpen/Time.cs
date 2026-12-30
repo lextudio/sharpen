@@ -136,6 +136,8 @@ public sealed class ZoneOffset : ZoneId, TemporalAccessor {
 public sealed class LocalDate(System.DateTime day) : TemporalAccessor {
 	internal readonly System.DateTime day = day;
 	public static LocalDate From(TemporalAccessor t) => new(LocalDateTime.TimeOf(t, false).Date);
+	public static LocalDate Parse(CharSequence s, DateTimeFormatter f) => f.ParseDate(s.ToString());
+	public Zoned AtStartOfDay(ZoneId zone) => AtStartOfDay().AtZone(zone);
 	public LocalDateTime AtStartOfDay() => new(day);
 	public bool IsSupported(TemporalField f) => f == ChronoField.YEAR;
 }
@@ -289,6 +291,8 @@ internal static class DatePattern {
 	}
 }
 public sealed class DateTimeFormatter(string pattern, CultureInfo culture, ZoneId zone) {
+	public static readonly DateTimeFormatter BASIC_ISO_DATE = new("yyyyMMdd", CultureInfo.InvariantCulture, null);
+	internal LocalDate ParseDate(string s) => System.DateTime.TryParseExact(s, pattern, culture, DateTimeStyles.None, out System.DateTime day) ? new(day) : throw new DateTimeParseException("Text '" + s + "' could not be parsed at index 0");
 	public static DateTimeFormatter OfPattern(string p) => new(p, Locale.GetDefault().Culture, null);
 	public static DateTimeFormatter OfPattern(string p, Locale l) => new(p, l.Culture, null);
 	public static DateTimeFormatter OfLocalizedDateTime(FormatStyle s) => new(null, Locale.GetDefault().Culture, null);
@@ -348,7 +352,7 @@ public class Calendar(TimeZone zone) {
 	public virtual Date GetTime() => new(GetTimeInMillis());
 	public virtual object Clone() => MemberwiseClone();
 }
-public class GregorianCalendar(TimeZone zone, Locale locale = null) : Calendar(zone) { }
+public class GregorianCalendar(TimeZone zone, Locale locale = null) : Calendar(zone) { public GregorianCalendar() : this(TimeZone.GetDefault()) { } }
 public class DateFormat {
 	public const int FULL = 0, LONG = 1, MEDIUM = 2, SHORT = 3, DEFAULT = 2;
 	private protected string pattern;

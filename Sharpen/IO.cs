@@ -400,6 +400,7 @@ public class StringReader(string s) : Reader {
 	public override void Reset() => pos = mark;
 }
 public class BufferedReader(Reader of) : Reader {
+	public BufferedReader(Reader of, int size) : this(of) { }
 	private readonly System.Collections.Generic.List<char> kept = new();
 	private readonly char[] chars = new char[8192];
 	private int pos, count, replay = -1;
@@ -446,7 +447,9 @@ public class BufferedReader(Reader of) : Reader {
 	public override void Close() => of.Close();
 }
 
-public abstract class Writer : Closeable {
+public abstract class Writer : Closeable, Appendable {
+	Appendable Appendable.Append(CharSequence s) => Append(s);
+	Appendable Appendable.Append(char c) => Append(c);
 	public abstract void Write(char[] b, int off, int len);
 	public abstract void Flush();
 	public abstract void Close();
@@ -637,6 +640,9 @@ public class File : Comparable<File> {
 	private bool Mode(System.IO.UnixFileMode bits, bool on) => Exists() && Done(() => NetFile.SetUnixFileMode(path, on ? NetFile.GetUnixFileMode(path) | bits : NetFile.GetUnixFileMode(path) & ~bits));
 	public bool SetExecutable(bool on) => SetExecutable(on, true);
 	public bool SetExecutable(bool on, bool owner) => windows ? on : Mode((System.IO.UnixFileMode)(owner ? 0b001000000 : 0b001001001), on);
+	public bool SetWritable(bool on, bool owner) => windows ? SetWritable(on) : Mode((System.IO.UnixFileMode)(owner ? 0b010000000 : 0b010010010), on);
+	public bool SetReadable(bool on) => SetReadable(on, true);
+	public bool SetReadable(bool on, bool owner) => windows ? on : Mode((System.IO.UnixFileMode)(owner ? 0b100000000 : 0b100100100), on);
 	public bool SetWritable(bool on) => windows ? Done(() => NetFile.SetAttributes(path, on ? NetFile.GetAttributes(path) & ~System.IO.FileAttributes.ReadOnly : NetFile.GetAttributes(path) | System.IO.FileAttributes.ReadOnly)) : Mode((System.IO.UnixFileMode)(on ? 0b010000000 : 0b010010010), on);
 	public bool SetReadOnly() => SetWritable(false);
 	public bool CreateNewFile() {

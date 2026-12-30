@@ -20,6 +20,7 @@ public abstract class Buffer {
 	}
 }
 public class BufferUnderflowException : RuntimeException { }
+public class BufferOverflowException : RuntimeException { }
 public class InvalidMarkException : System.InvalidOperationException { }
 public class ByteBuffer : Buffer, Comparable<ByteBuffer> {
 	private readonly byte[] all;
@@ -66,6 +67,7 @@ public class CharBuffer : Buffer, CharSequence {
 	private CharBuffer(char[] all) => (this.all, limit, capacity) = (all, all.Length, all.Length);
 	public static CharBuffer Wrap(CharSequence s) => new(s.ToString().ToCharArray());
 	public static CharBuffer Wrap(char[] c) => new(c);
+	public static CharBuffer Wrap(char[] c, int off, int len) => new(c) { position = off, limit = off + len };
 	public new int Limit() => limit;
 	public new int Position() => position;
 	public CharBuffer Limit(int n) { limit = n; return this; }
@@ -280,15 +282,17 @@ public class AtomicMoveNotSupportedException(string file) : FileSystemException(
 public class DirectoryNotEmptyException(string file) : FileSystemException(file) { }
 public class FileAlreadyExistsException(string file) : FileSystemException(file) { }
 public class NoSuchFileException(string file) : FileSystemException(file) { }
+public class NotDirectoryException(string file) : FileSystemException(file) { }
+public class FileSystemLoopException(string file) : FileSystemException(file) { }
 public class NotLinkException(string file) : FileSystemException(file) { }
 
 public interface OpenOption { }
 public interface CopyOption { }
-public sealed class LinkOption : OpenOption, CopyOption { public static readonly LinkOption NOFOLLOW_LINKS = new(); }
-public sealed class StandardCopyOption : CopyOption { public static readonly StandardCopyOption ATOMIC_MOVE = new(), REPLACE_EXISTING = new(), COPY_ATTRIBUTES = new(); }
-public sealed class StandardOpenOption : OpenOption { public static readonly StandardOpenOption READ = new(), WRITE = new(), APPEND = new(), CREATE = new(), CREATE_NEW = new(), TRUNCATE_EXISTING = new(), SYNC = new(); }
+public sealed class LinkOption : Enum, OpenOption, CopyOption { public static readonly LinkOption NOFOLLOW_LINKS = Make("NOFOLLOW_LINKS", 0); private static LinkOption Make(string name, int at) => (LinkOption)new LinkOption().Init(name, at); }
+public sealed class StandardCopyOption : Enum, CopyOption { public static readonly StandardCopyOption ATOMIC_MOVE = Make("ATOMIC_MOVE", 0), REPLACE_EXISTING = Make("REPLACE_EXISTING", 1), COPY_ATTRIBUTES = Make("COPY_ATTRIBUTES", 2); private static StandardCopyOption Make(string name, int at) => (StandardCopyOption)new StandardCopyOption().Init(name, at); }
+public sealed class StandardOpenOption : Enum, OpenOption { public static readonly StandardOpenOption READ = Make("READ", 0), WRITE = Make("WRITE", 1), APPEND = Make("APPEND", 2), CREATE = Make("CREATE", 3), CREATE_NEW = Make("CREATE_NEW", 4), TRUNCATE_EXISTING = Make("TRUNCATE_EXISTING", 5), SYNC = Make("SYNC", 6), DSYNC = Make("DSYNC", 7), SPARSE = Make("SPARSE", 8), DELETE_ON_CLOSE = Make("DELETE_ON_CLOSE", 9); private static StandardOpenOption Make(string name, int at) => (StandardOpenOption)new StandardOpenOption().Init(name, at); }
 public class FileVisitOption : Enum { }
-public sealed class FileVisitResult { public static readonly FileVisitResult CONTINUE = new(), TERMINATE = new(), SKIP_SUBTREE = new(); }
+public sealed class FileVisitResult : Enum { public static readonly FileVisitResult CONTINUE = Make("CONTINUE", 0), TERMINATE = Make("TERMINATE", 1), SKIP_SUBTREE = Make("SKIP_SUBTREE", 2); private static FileVisitResult Make(string name, int at) => (FileVisitResult)new FileVisitResult().Init(name, at); }
 public interface FileVisitor<in T> { FileVisitResult PreVisitDirectory(T t, BasicFileAttributes a); FileVisitResult VisitFile(T t, BasicFileAttributes a); FileVisitResult VisitFileFailed(T t, System.IO.IOException e); FileVisitResult PostVisitDirectory(T t, System.IO.IOException e); }
 public class SimpleFileVisitor<T> : FileVisitor<T> {
 	public virtual FileVisitResult PreVisitDirectory(T t, BasicFileAttributes a) => FileVisitResult.CONTINUE;
@@ -301,6 +305,8 @@ public sealed class FileTime : Comparable<FileTime> {
 	private readonly Instant at;
 	private FileTime(Instant at) => this.at = at;
 	public static FileTime From(Instant at) => new(at);
+	public static FileTime From(long time, TimeUnit unit) => FromMillis(unit.ToMillis(time));
+	public long To(TimeUnit unit) => unit.Convert(ToMillis(), TimeUnit.MILLISECONDS);
 	public static FileTime FromMillis(long millis) => new(Instant.OfEpochMilli(millis));
 	internal static FileTime Of(System.DateTime t) => new(Instant.Of(t));
 	public Instant ToInstant() => at;
@@ -367,12 +373,34 @@ internal sealed class AttributeView(Path p, bool follow) : PosixFileAttributeVie
 	public PosixFileAttributes ReadAttributes() => new ReadOnce(p.ToString(), follow);
 	BasicFileAttributes BasicFileAttributeView.ReadAttributes() => ReadAttributes();
 }
+public static class PosixFilePermissions {
+	private static readonly PosixFilePermission[] all = [PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_WRITE, PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_READ, PosixFilePermission.OTHERS_WRITE, PosixFilePermission.OTHERS_EXECUTE];
+	public static string ToString(Set<PosixFilePermission> p) => string.Concat(all.Select((one, i) => p.Contains(one) ? "rwx"[i % 3] : '-'));
+	public static Set<PosixFilePermission> FromString(string s) {
+		HashSet<PosixFilePermission> set = new();
+		for (int i = 0; i < 9; i++) if (s[i] != '-') set.Add(all[i]);
+		return set;
+	}
+}
 public class FileSystemProvider {
+	public virtual void CheckAccess(Path p, params AccessMode[] modes) {
+		if (!Files.Exists(p)) throw new NoSuchFileException(p.ToString());
+	}
 	public virtual V GetFileAttributeView<V>(Path p, System.Type type, params LinkOption[] options) => type == typeof(PosixFileAttributeView) && System.OperatingSystem.IsWindows() ? default : (V)(object)new AttributeView(p, options.Length == 0);
 }
 public class FileSystem {
 	private static readonly FileSystemProvider provider = new();
 	public virtual FileSystemProvider Provider() => provider;
+	public virtual string GetSeparator() => File.separator;
+	public virtual Path GetPath(string first, params string[] more) => Paths.Get(first, more);
+	public virtual Set<string> SupportedFileAttributeViews() => System.OperatingSystem.IsWindows() ? Set.Of("basic") : Set.Of("basic", "posix");
+	/// <summary>The system's own file system is never closed.</summary>
+	public virtual void Close() => throw new System.NotSupportedException();
+	public virtual bool IsOpen() => true;
+}
+public static class FileSystems {
+	private static readonly FileSystem system = Paths.Get(".").GetFileSystem();
+	public static FileSystem GetDefault() => system;
 }
 public class FileStore(string path) {
 	private readonly string root = Root(path);
@@ -383,6 +411,10 @@ public class FileStore(string path) {
 		} catch (System.Exception e) when (e is System.IO.IOException or System.UnauthorizedAccessException or System.PlatformNotSupportedException) { }
 		return best;
 	}
+	private System.IO.DriveInfo Drive => new(root);
+	public virtual long GetTotalSpace() => Drive.TotalSize;
+	public virtual long GetUnallocatedSpace() => Drive.TotalFreeSpace;
+	public virtual long GetUsableSpace() => Drive.AvailableFreeSpace;
 	public virtual string Name() => root;
 	public virtual object GetAttribute(string name) => throw new System.NotSupportedException(name);
 	public override bool Equals(object o) => o is FileStore f && f.root == root;
@@ -427,13 +459,14 @@ public class Path : Comparable<Path>, Iterable<Path> {
 	public virtual Path ToAbsolutePath() => Of(new File(path).GetAbsolutePath());
 	public virtual Path ToRealPath(params LinkOption[] options) => Of(Files.Real(NetPath.GetFullPath(ToAbsolutePath().path), true));
 	public virtual File ToFile() => new(path);
+	public virtual URI ToUri() => ToFile().ToURI();
 	public virtual Iterator<Path> Iterator() => new EnumeratorIterator<Path>(Names.Select(Of));
 	public virtual int CompareTo(Path o) => string.CompareOrdinal(path, o.path);
 	public override bool Equals(object o) => o is Path p && new File(path).Equals(new File(p.path));
 	public override int GetHashCode() => new File(path).GetHashCode();
 	public override string ToString() => path;
 }
-public static class Paths { public static Path Get(string first, params string[] more) => new(string.Join(NetPath.DirectorySeparatorChar, more.Prepend(first).Where(s => s.Length > 0))); }
+public static class Paths { public static Path Get(URI at) => new File(at).ToPath(); public static Path Get(string first, params string[] more) => new(string.Join(NetPath.DirectorySeparatorChar, more.Prepend(first).Where(s => s.Length > 0))); }
 
 public class DirectoryStream<T>(System.Collections.Generic.IEnumerable<T> all) : Iterable<T>, Closeable {
 	public virtual Iterator<T> Iterator() => new EnumeratorIterator<T>(all);
@@ -444,7 +477,13 @@ public static class DirectoryStream {
 	public sealed class FilterLambda<T>(System.Func<T, bool> body) : Filter<T> { public bool Accept(T t) => body(t); }
 }
 
+public enum AccessMode { READ, WRITE, EXECUTE }
 public static class Files {
+	public static BufferedWriter NewBufferedWriter(Path p, Charset cs, params OpenOption[] options) => new(new OutputStreamWriter(NewOutputStream(p, options), cs));
+	public static List<string> ReadAllLines(Path p, Charset cs) => Arrays.AsList(Try(p, s => System.IO.File.ReadAllLines(s, cs.encoding)));
+	public static V GetFileAttributeView<V>(Path p, System.Type type, params LinkOption[] options) => type == typeof(AclFileAttributeView) ? default : p.GetFileSystem().Provider().GetFileAttributeView<V>(p, type, options);
+	/// <summary>.NET does not tell who owns a file.</summary>
+	public static UserPrincipal GetOwner(Path p, params LinkOption[] options) => throw new System.NotSupportedException("owner");
 	private static readonly bool windows = System.OperatingSystem.IsWindows();
 	/// <summary>Calls the file system and throws what Java throws.</summary>
 	private static T Try<T>(Path p, System.Func<string, T> body) {

@@ -29,7 +29,9 @@ public interface ToIntFunction<in T> { int ApplyAsInt(T t); }
 public sealed class ToIntFunctionLambda<T>(System.Func<T, int> body) : ToIntFunction<T> { public int ApplyAsInt(T t) => body(t); }
 public interface ToLongFunction<in T> { long ApplyAsLong(T t); }
 public sealed class ToLongFunctionLambda<T>(System.Func<T, long> body) : ToLongFunction<T> { public long ApplyAsLong(T t) => body(t); }
-public interface IntUnaryOperator { int ApplyAsInt(int value); }
+public interface IntUnaryOperator { int ApplyAsInt(int value); static IntUnaryOperator Identity() => new IntUnaryOperatorLambda(i => i); }
+public interface IntPredicate { bool Test(int value); }
+public sealed class IntPredicateLambda(System.Func<int, bool> body) : IntPredicate { public bool Test(int value) => body(value); }
 public sealed class IntUnaryOperatorLambda(System.Func<int, int> body) : IntUnaryOperator { public int ApplyAsInt(int value) => body(value); }
 
 public static class PredicateExtensions {

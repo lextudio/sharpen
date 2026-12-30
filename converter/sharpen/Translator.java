@@ -494,6 +494,61 @@ public final class Translator {
 			return parameters.length == 0 ? "" : "<" + Arrays.stream(parameters).map(p -> identifier(p.getName())).collect(Collectors.joining(", ")) + ">";
 		}
 
+		/** A parameter that an interface only gives back: IoResource of Path is also one of object. */
+		private String variant(ITypeBinding type) {
+			ITypeBinding[] parameters = type.getTypeParameters();
+			Set<Integer> given = given(type);
+			return parameters.length == 0 ? "" : "<" + IntStream.range(0, parameters.length).mapToObj(i -> (given.contains(i) ? "out " : "") + identifier(parameters[i].getName())).collect(Collectors.joining(", ")) + ">";
+		}
+
+		private final Set<String> asked = new HashSet<>();
+		private static final Map<String, Set<Integer>> GIVEN = new java.util.concurrent.ConcurrentHashMap<>();
+
+		/** The parameters of an interface that it only gives back. */
+		private Set<Integer> given(ITypeBinding type) {
+			if (!type.isFromSource()) return Set.of();
+			Set<Integer> known = GIVEN.get(type.getKey());
+			if (known != null) return known;
+			// An interface that speaks of itself: only what is certain without it.
+			if (!asked.add(type.getKey())) return Set.of();
+			ITypeBinding[] parameters = type.getTypeParameters();
+			Set<Integer> given = new HashSet<>();
+			if (type.isAnnotation() || type.getFunctionalInterfaceMethod() != null && type.getFunctionalInterfaceMethod().getParameterTypes().length > 0 && parameters.length > 1) {
+				asked.remove(type.getKey());
+				return given;
+			}
+			for (int i = 0; i < parameters.length; i++) {
+				String key = parameters[i].getKey();
+				boolean good = Arrays.stream(type.getInterfaces()).allMatch(t -> isGiven(t, key, true));
+				boolean used = Arrays.stream(type.getInterfaces()).anyMatch(t -> mentions(t, key));
+				for (IMethodBinding method : type.getDeclaredMethods()) {
+					if (Modifier.isStatic(method.getModifiers()) || Modifier.isPrivate(method.getModifiers())) continue;
+					good &= isGiven(method.getReturnType(), key, true) && Arrays.stream(method.getParameterTypes()).allMatch(t -> isGiven(t, key, false)) && Arrays.stream(method.getTypeParameters()).noneMatch(t -> Arrays.stream(t.getTypeBounds()).anyMatch(b -> mentions(b, key)));
+					used |= mentions(method.getReturnType(), key);
+				}
+				if (good && used) given.add(i);
+			}
+			asked.remove(type.getKey());
+			if (asked.isEmpty()) GIVEN.put(type.getKey(), given);
+			return given;
+		}
+
+		private static boolean mentions(ITypeBinding type, String parameter) {
+			return type.getKey().equals(parameter) || type.isArray() && mentions(type.getElementType(), parameter) || type.isWildcardType() && type.getBound() != null && mentions(type.getBound(), parameter)
+					|| Arrays.stream(type.getTypeArguments()).anyMatch(t -> mentions(t, parameter));
+		}
+
+		private boolean isGiven(ITypeBinding type, String parameter, boolean back) {
+			if (!mentions(type, parameter) || TYPES.containsKey(qualified(type))) return true;
+			if (type.isTypeVariable()) return back;
+			if (!type.isParameterizedType() || !type.isInterface()) return false;
+			String name = qualified(type);
+			Set<Integer> given = VARIANT.contains(name) ? Set.of(0) : given(type.getTypeDeclaration());
+			boolean direction = name.equals("java.util.Comparator") || name.equals("java.lang.Comparable") ? !back : back;
+			ITypeBinding[] all = type.getTypeArguments();
+			return IntStream.range(0, all.length).allMatch(i -> !mentions(all[i], parameter) || given.contains(i) && isGiven(all[i], parameter, direction));
+		}
+
 		// ---- declarations of types
 
 		private void declare(AbstractTypeDeclaration node, String comment, List<String> into) {
@@ -530,7 +585,7 @@ public final class Translator {
 			String kind = isInterface ? "interface " : (Modifier.isAbstract(type.getModifiers()) || hasAbstract ? "abstract " : Modifier.isFinal(type.getModifiers()) && !type.isEnum() ? "sealed " : "") + "class ";
 			String visible = VISIBILITY[typeVisibility.getOrDefault(type.getKey(), INTERNAL)] + " ";
 			StringBuilder all = new StringBuilder(comment);
-			all.append(visible + kind + name + parameters(type.getTypeParameters()) + bases(type) + constraints(type.getTypeParameters()) + " {\n" + text + "}\n");
+			all.append(visible + kind + name + (isInterface ? variant(type) : parameters(type.getTypeParameters())) + bases(type) + constraints(type.getTypeParameters()) + " {\n" + text + "}\n");
 			List<String> shared = own.shared;
 			scope = own.parent;
 			method = savedMethod;
@@ -700,7 +755,10 @@ public final class Translator {
 				SingleVariableDeclaration parameter = (SingleVariableDeclaration) o;
 				IVariableBinding variable = parameter.resolveBinding();
 				String type = type(variable.getType());
-				if (!node.isConstructor() && isOpen(variable.getType())) type = opened(variable.getType(), wildcards++);
+				if (!node.isConstructor() && isOpen(variable.getType())) {
+					type = opened(variable.getType(), wildcards);
+					wildcards += free(variable.getType());
+				}
 				all.add((parameter.isVarargs() ? "params " : "") + type + " " + local(variable));
 			}
 			return all;
@@ -708,17 +766,25 @@ public final class Translator {
 
 		/** Java accepts a List of a subclass, for which C# needs a type parameter. */
 		private boolean isOpen(ITypeBinding type) {
-			if (!type.isParameterizedType() || type.getTypeArguments().length == 0 || VARIANT.contains(qualified(type)) || qualified(type).startsWith("java.util.function.")) return false;
-			if (type.getTypeDeclaration().getFunctionalInterfaceMethod() != null) return false;
-			ITypeBinding last = type.getTypeArguments()[type.getTypeArguments().length - 1];
-			return !TYPES.containsKey(qualified(type)) && last.isWildcardType() && (last.getBound() == null || last.isUpperbound());
+			if (!type.isParameterizedType() || type.getTypeArguments().length == 0 || TYPES.containsKey(qualified(type)) || qualified(type).startsWith("java.util.function.")) return false;
+			if (VARIANT.contains(qualified(type)) || type.getTypeDeclaration().getFunctionalInterfaceMethod() != null) return false;
+			Set<Integer> given = type.isInterface() ? given(type.getTypeDeclaration()) : Set.of();
+			return IntStream.range(0, type.getTypeArguments().length).anyMatch(i -> isFree(type.getTypeArguments()[i]) && !given.contains(i));
+		}
+
+		/** A wildcard over a parameter of the method itself is that parameter: the arguments are made to fit. */
+		private boolean isFree(ITypeBinding argument) {
+			return argument.isWildcardType() && (argument.getBound() == null || argument.isUpperbound() && !(argument.getBound().isTypeVariable() && argument.getBound().getDeclaringMethod() != null));
+		}
+
+		private int free(ITypeBinding type) {
+			return (int) Arrays.stream(type.getTypeArguments()).filter(this::isFree).count();
 		}
 
 		private String opened(ITypeBinding type, int number) {
-			String text = type(type);
-			ITypeBinding last = type.getTypeArguments()[type.getTypeArguments().length - 1];
-			String bound = type(last.getBound() != null ? last.getBound() : type.getTypeDeclaration().getTypeParameters()[type.getTypeArguments().length - 1].getErasure());
-			return text.substring(0, text.length() - 1 - bound.length()) + "T" + number + "_>";
+			List<String> all = new ArrayList<>();
+			for (ITypeBinding argument : type.getTypeArguments()) all.add(isFree(argument) ? "T" + number++ + "_" : type(argument));
+			return named(type, "") + "<" + String.join(", ", all) + ">";
 		}
 
 		private boolean hasOpen(IMethodBinding method) {
@@ -732,15 +798,18 @@ public final class Translator {
 			if (!method.isConstructor())
 				for (ITypeBinding type : method.getParameterTypes()) {
 					if (!isOpen(type)) continue;
+					ITypeBinding[] arguments = type.getTypeArguments();
+					for (int i = 0; i < arguments.length; i++) {
+					if (!isFree(arguments[i])) continue;
 					String name = "T" + (names.size() - method.getTypeParameters().length) + "_";
 					names.add(name);
-					ITypeBinding[] arguments = type.getTypeArguments();
-					ITypeBinding bound = arguments[arguments.length - 1].getBound();
-					if (bound == null) bound = type.getTypeDeclaration().getTypeParameters()[arguments.length - 1].getErasure();
+					ITypeBinding bound = arguments[i].getBound();
+					if (bound == null) bound = type.getTypeDeclaration().getTypeParameters()[i].getErasure();
 					String text = type(bound);
 					if (text.equals("object")) continue;
-					if (bound.isInterface()) text = "class, " + text;
+					if (bound.isInterface() && !qualified(bound).equals("java.nio.file.Path")) text = "class, " + text;
 					if (!text.endsWith("?") && !text.equals("string")) bounds.add(" where " + name + " : " + text);
+					}
 				}
 			if (constraints) return all + String.join("", bounds);
 			return names.isEmpty() ? "" : "<" + String.join(", ", names) + ">";
@@ -763,7 +832,9 @@ public final class Translator {
 				for (IMethodBinding method : base.getDeclaredMethods()) {
 					if (!Modifier.isAbstract(method.getModifiers()) || isOfObject(method) || implementation(type, method) != null) continue;
 					if (allInterfaces(type).stream().flatMap(i -> Arrays.stream(i.getDeclaredMethods())).anyMatch(m -> Modifier.isDefault(m.getModifiers()) && overrides(m, method))) continue;
-					if (all.stream().noneMatch(m -> overrides(m, method) || overrides(method, m))) all.add(method);
+					boolean before = false;
+					for (ITypeBinding above = type.getSuperclass(); above != null && !before; above = above.getSuperclass()) before = stubs(above).stream().anyMatch(m -> overrides(m, method) || overrides(method, m));
+					if (!before && all.stream().noneMatch(m -> overrides(m, method) || overrides(method, m))) all.add(method);
 				}
 			return all;
 		}
@@ -779,6 +850,13 @@ public final class Translator {
 			return null;
 		}
 
+		/** Whether a protected method is one of the support library, which is another assembly: "protected internal" is wrong there. */
+		private boolean isOfLibrary(IMethodBinding method) {
+			for (ITypeBinding type = method.getDeclaringClass().getSuperclass(); type != null; type = type.getSuperclass())
+				if (!isOurs(type) && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isProtected(m.getModifiers()) && overrides(method, m))) return true;
+			return false;
+		}
+
 		private boolean isOurs(ITypeBinding type) {
 			return type.getTypeDeclaration().isFromSource();
 		}
@@ -788,7 +866,8 @@ public final class Translator {
 			int wildcards = 0;
 			for (int i = 0; i < method.getParameterTypes().length; i++) {
 				ITypeBinding type = method.getParameterTypes()[i];
-				all.append(i == 0 ? "" : ", ").append(isOpen(type) ? opened(type, wildcards++) : type(type)).append(" a" + i);
+				all.append(i == 0 ? "" : ", ").append(isOpen(type) ? opened(type, wildcards) : type(type)).append(" a" + i);
+				if (isOpen(type)) wildcards += free(type);
 				names.add("a" + i);
 			}
 			return all.append(")").toString();
@@ -817,6 +896,7 @@ public final class Translator {
 		}
 
 		private void bridge(IMethodBinding method, ITypeBinding base) {
+			if (method.getName().equals("close") && !isOurs(base) && !qualified(base).equals("java.lang.AutoCloseable")) return;
 			List<String> names = new ArrayList<>();
 			String signature = signature(method, names);
 			String text = type(method.getReturnType()) + " " + type(base) + "." + methodName(method) + methodParameters(method, false) + signature + " {\n\t" + (type(method.getReturnType()).equals("void") ? "" : "return ") + methodName(method) + "("
@@ -851,7 +931,7 @@ public final class Translator {
 			if (isOfObject(binding)) level = PUBLIC;
 			String text = node.getBody() == null ? null : statements(node.getBody().statements(), node.getBody());
 			if (text != null && Modifier.isSynchronized(modifiers)) text = "lock (" + (isStatic ? "typeof(" + type(type.getErasure()) + ")" : "this") + ") {\n" + indent(text) + "}\n";
-			String visible = type.isInterface() ? Modifier.isPrivate(modifiers) ? "private " : isStatic ? "public " : "" : VISIBILITY[level] + " ";
+			String visible = type.isInterface() ? Modifier.isPrivate(modifiers) ? "private " : isStatic ? "public " : "" : (level == PROTECTED && isOfLibrary(binding) ? "protected" : VISIBILITY[level]) + " ";
 			if (isException(type) && isObjectMethod(binding, "getMessage", 0)) {
 				scope.members.add(comment + "public override string Message {\n\tget {\n" + indent(indent(text)) + "\t}\n}\n");
 				return;
@@ -1847,6 +1927,8 @@ public final class Translator {
 				else body = "new " + (isGeneric(made) && function.getReturnType().getTypeArguments().length == made.getTypeDeclaration().getTypeParameters().length ? named(made, "") + arguments(function.getReturnType()) : base(made)) + "(" + String.join(", ", passed(names, given, method, 0)) + ")";
 			} else if (Modifier.isStatic(method.getModifiers())) {
 				body = call(method, "", null, passed(names, given, method, 0));
+			} else if (node instanceof SuperMethodReference) {
+				body = call(method, "base", method.getDeclaringClass(), passed(names, given, method, 0));
 			} else if (node instanceof ExpressionMethodReference e && (!(e.getExpression() instanceof Name n) || !(n.resolveBinding() instanceof ITypeBinding))) {
 				body = call(method, e.getExpression() instanceof ThisExpression ? "this" : atom(e.getExpression()), e.getExpression().resolveTypeBinding(), passed(names, given, method, 0));
 			} else {
@@ -1859,7 +1941,8 @@ public final class Translator {
 			List<String> all = new ArrayList<>();
 			for (int i = from; i < names.size(); i++) {
 				ITypeBinding to = method.isVarargs() && i - from >= method.getParameterTypes().length - 1 ? null : method.getParameterTypes()[i - from];
-				all.add(names.get(i) + (to != null && to.isPrimitive() && isBoxed(given[i]) ? ".Value" : ""));
+				String text = names.get(i) + (to != null && to.isPrimitive() && isBoxed(given[i]) ? ".Value" : "");
+				all.add(to != null && qualified(to).equals("java.lang.CharSequence") && qualified(given[i]).equals("java.lang.String") ? top("Sharpen", "Strings", false) + ".Chars(" + text + ")" : text);
 			}
 			return all;
 		}

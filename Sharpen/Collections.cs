@@ -364,6 +364,71 @@ public static class CollectionExtensions {
 	extension<K, V>(Map<K, V> m) { public int Count => m.Size(); }
 }
 
+public class CopyOnWriteArraySet<E> : AbstractSet<E> {
+	private readonly CopyOnWriteArrayList<E> all = new();
+	public CopyOnWriteArraySet() { }
+	public CopyOnWriteArraySet(Iterable<E> c) { foreach (E e in c) Add(e); }
+	public override int Size() => all.Size();
+	public override bool Contains(object o) => all.Contains(o);
+	public override bool Add(E e) { lock (this) return !all.Contains(e) && all.Add(e); }
+	public override bool Remove(object o) => all.Remove(o);
+	public override void Clear() => all.Clear();
+	public override Iterator<E> Iterator() => all.Iterator();
+}
+/// <summary>Both a list and a queue; null is allowed.</summary>
+public class LinkedList<E> : ArrayList<E>, Deque<E> {
+	public LinkedList() { }
+	public LinkedList(Iterable<E> c) { foreach (E e in c) Add(e); }
+	private E Need() => IsEmpty() ? throw new NoSuchElementException() : default;
+	public virtual bool Offer(E e) => Add(e);
+	public virtual void AddFirst(E e) => Add(0, e);
+	public virtual void AddLast(E e) => Add(e);
+	public virtual E PeekFirst() => IsEmpty() ? default : Get(0);
+	public virtual E PeekLast() => IsEmpty() ? default : Get(Size() - 1);
+	public virtual E PollFirst() => IsEmpty() ? default : Remove(0);
+	public virtual E PollLast() => IsEmpty() ? default : Remove(Size() - 1);
+	public virtual E GetFirst() { Need(); return Get(0); }
+	public virtual E GetLast() { Need(); return Get(Size() - 1); }
+	public virtual E RemoveFirst() { Need(); return Remove(0); }
+	public virtual E RemoveLast() { Need(); return Remove(Size() - 1); }
+	public virtual E Remove() => RemoveFirst();
+	public virtual E Poll() => PollFirst();
+	public virtual E Element() => GetFirst();
+	public virtual E Peek() => PeekFirst();
+	public virtual void Push(E e) => AddFirst(e);
+	public virtual E Pop() => RemoveFirst();
+	public virtual Iterator<E> DescendingIterator() {
+		ArrayList<E> all = new(this);
+		Collections.Reverse(all);
+		return all.Iterator();
+	}
+}
+/// <summary>Iterates over a copy, so that others may change the queue meanwhile.</summary>
+public class ConcurrentLinkedDeque<E> : AbstractQueue<E>, Deque<E> {
+	private readonly LinkedList<E> all = new();
+	public override int Size() { lock (all) return all.Size(); }
+	public override bool Contains(object o) { lock (all) return all.Contains(o); }
+	public override bool Remove(object o) { lock (all) return all.Remove(o); }
+	public override void Clear() { lock (all) all.Clear(); }
+	public override bool Offer(E e) { lock (all) return all.Add(e); }
+	public override E Poll() => PollFirst();
+	public override E Peek() => PeekFirst();
+	public virtual void AddFirst(E e) { lock (all) all.AddFirst(e); }
+	public virtual void AddLast(E e) { lock (all) all.AddLast(e); }
+	public virtual E PeekFirst() { lock (all) return all.PeekFirst(); }
+	public virtual E PeekLast() { lock (all) return all.PeekLast(); }
+	public virtual E PollFirst() { lock (all) return all.PollFirst(); }
+	public virtual E PollLast() { lock (all) return all.PollLast(); }
+	public virtual E GetFirst() { lock (all) return all.GetFirst(); }
+	public virtual E GetLast() { lock (all) return all.GetLast(); }
+	public virtual E RemoveFirst() { lock (all) return all.RemoveFirst(); }
+	public virtual E RemoveLast() { lock (all) return all.RemoveLast(); }
+	public virtual void Push(E e) => AddFirst(e);
+	public virtual E Pop() => RemoveFirst();
+	public override Iterator<E> Iterator() { lock (all) return new ArrayList<E>(all).Iterator(); }
+	public virtual Iterator<E> DescendingIterator() { lock (all) return all.DescendingIterator(); }
+}
+
 public class CopyOnWriteArrayList<E> : AbstractList<E> {
 	private volatile E[] all = System.Array.Empty<E>();
 	private T Change<T>(System.Func<Net.List<E>, T> change) {
@@ -409,6 +474,7 @@ public interface Deque<E> : Queue<E> {
 	void Push(E e);
 	E Pop();
 	Iterator<E> DescendingIterator();
+	bool RemoveFirstOccurrence(object o) => Remove(o);
 }
 
 public abstract class AbstractQueue<E> : AbstractCollection<E>, Queue<E> {
@@ -560,19 +626,55 @@ public class PriorityQueue<E> : AbstractQueue<E> {
 
 /// <summary>A queue that several threads can use, without a limit or with one.</summary>
 public class LinkedBlockingQueue<E> : AbstractQueue<E>, BlockingQueue<E> {
-	private readonly System.Collections.Concurrent.ConcurrentQueue<E> all = new();
+	private readonly Net.LinkedList<E> all = new();
 	private readonly int limit = int.MaxValue;
 	public LinkedBlockingQueue() { }
 	public LinkedBlockingQueue(int limit) => this.limit = limit;
-	public override int Size() => all.Count;
+	public override int Size() { lock (all) return all.Count; }
 	public override bool Offer(E e) {
-		if (all.Count >= limit) return false;
-		all.Enqueue(e);
-		return true;
+		if (e == null) throw new System.NullReferenceException();
+		lock (all) {
+			if (all.Count >= limit) return false;
+			all.AddLast(e);
+			return true;
+		}
 	}
-	public override E Poll() => all.TryDequeue(out E e) ? e : default;
-	public override E Peek() => all.TryPeek(out E e) ? e : default;
-	public override Iterator<E> Iterator() => new EnumeratorIterator<E>(all.ToArray());
+	public override E Poll() {
+		lock (all) {
+			if (all.Count == 0) return default;
+			E e = all.First.Value;
+			all.RemoveFirst();
+			return e;
+		}
+	}
+	public override E Peek() { lock (all) return all.Count == 0 ? default : all.First.Value; }
+	public override void Clear() { lock (all) all.Clear(); }
+	private bool Drop(Net.LinkedListNode<E> node) {
+		lock (all) {
+			if (node?.List == null) return false;
+			all.Remove(node);
+			return true;
+		}
+	}
+	public override bool Remove(object o) {
+		lock (all) {
+			for (var node = all.First; node != null; node = node.Next) if (object.Equals(o, node.Value)) return Drop(node);
+			return false;
+		}
+	}
+	public override Iterator<E> Iterator() {
+		lock (all) {
+			Net.List<Net.LinkedListNode<E>> copy = new();
+			for (var node = all.First; node != null; node = node.Next) copy.Add(node);
+			return new Copy(this, copy);
+		}
+	}
+	private sealed class Copy(LinkedBlockingQueue<E> of, Net.List<Net.LinkedListNode<E>> all) : Iterator<E> {
+		private int at;
+		public bool HasNext() => at < all.Count;
+		public E Next() => HasNext() ? all[at++].Value : throw new NoSuchElementException();
+		public void Remove() => of.Drop(all[at - 1]);
+	}
 }
 public class ArrayBlockingQueue<E>(int limit) : LinkedBlockingQueue<E>(limit) { }
 public class ConcurrentLinkedQueue<E> : LinkedBlockingQueue<E> { }
@@ -676,10 +778,20 @@ public static class Collectors {
 	public static Collector<T, object, List<T>> ToUnmodifiableList<T>() => Make<T, ArrayList<T>, List<T>>(() => new(), (a, t) => a.Add(t), a => Collections.UnmodifiableList<T>(a));
 	public static Collector<T, object, Set<T>> ToUnmodifiableSet<T>() => Make<T, HashSet<T>, Set<T>>(() => new(), (a, t) => a.Add(t), a => Collections.UnmodifiableSet<T>(a));
 	public static Collector<T, object, C> ToCollection<T, C>(Supplier<C> supply) where C : Collection<T> => Make<T, C, C>(supply.Get, (a, t) => a.Add(t), a => a);
+	public static Collector<object, object, string> Joining() => Joining(Strings.Chars(""));
+	public static Collector<object, object, string> Joining(string between) => Joining(Strings.Chars(between));
 	public static Collector<object, object, string> Joining(CharSequence between) => Make<object, Net.List<string>, string>(() => new(), (a, t) => a.Add(t.ToString()), a => string.Join(between.ToString(), a));
 	public static Collector<object, object, string> Joining(CharSequence between, CharSequence before, CharSequence after) => Make<object, Net.List<string>, string>(() => new(), (a, t) => a.Add(t.ToString()), a => before + string.Join(between.ToString(), a) + after);
 	public static Collector<T, object, Map<K, U>> ToMap<T, K, U>(Function<T, K> key, Function<T, U> value) =>
 		Make<T, HashMap<K, U>, Map<K, U>>(() => new(), (a, t) => { if (a.PutIfAbsent(key.Apply(t), value.Apply(t)) != null) throw new System.InvalidOperationException("Duplicate key " + key.Apply(t)); }, a => a);
+	public static Collector<T, object, M> ToMap<T, K, U, M>(Function<T, K> key, Function<T, U> value, BinaryOperator<U> merge, Supplier<M> make) where M : Map<K, U> =>
+		Make<T, M, M>(make.Get, (a, t) => { K k = key.Apply(t); U old = a.Get(k), v = value.Apply(t); a.Put(k, old == null ? v : merge.Apply(old, v)); }, a => a);
+	public static Collector<T, object, M> GroupingBy<T, K, D, A, M>(Function<T, K> key, Supplier<M> make, Collector<T, A, D> of) where M : Map<K, D> =>
+		Make<T, HashMap<K, object>, M>(() => new(), (a, t) => { K k = key.Apply(t); if (!a.ContainsKey(k)) a.Put(k, of.Start()); of.Add((A)a.Get(k), t); }, a => {
+			M made = make.Get();
+			foreach (Map.Entry<K, object> e in a.EntrySet()) made.Put(e.GetKey(), of.Finish((A)e.GetValue()));
+			return made;
+		});
 	public static Collector<T, object, Map<K, U>> ToMap<T, K, U>(Function<T, K> key, Function<T, U> value, BinaryOperator<U> merge) =>
 		Make<T, HashMap<K, U>, Map<K, U>>(() => new(), (a, t) => { K k = key.Apply(t); U old = a.Get(k), v = value.Apply(t); a.Put(k, old == null ? v : merge.Apply(old, v)); }, a => a);
 	public static Collector<T, object, Map<K, U>> ToUnmodifiableMap<T, K, U>(Function<T, K> key, Function<T, U> value) => CollectingAndThen(ToMap(key, value), new FunctionLambda<Map<K, U>, Map<K, U>>(Collections.UnmodifiableMap<K, U>));

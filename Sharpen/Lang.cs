@@ -26,7 +26,7 @@ public class ClassNotFoundException(string message) : System.Exception(message) 
 public class NoSuchMethodException(string message) : System.Exception(message) { }
 public class IllegalAccessException(string message) : System.Exception(message) { }
 public class InstantiationException(string message) : System.Exception(message) { }
-public class InvocationTargetException(string message, System.Exception cause) : System.Exception(message, cause) { }
+public class InvocationTargetException(string message, System.Exception cause) : System.Exception(message, cause) { public System.Exception GetTargetException() => InnerException; }
 
 /// <summary>What Throwable has and an exception of .NET has not.</summary>
 public static class Throwables {
@@ -34,9 +34,9 @@ public static class Throwables {
 	private static readonly ConditionalWeakTable<System.Exception, More> more = new();
 
 	/// <summary>Whether Java would not make a method declare it.</summary>
-	public static bool IsRuntime(this System.Exception e) => e is RuntimeException or System.ArgumentException or System.InvalidOperationException or System.NotSupportedException or System.NullReferenceException or System.IndexOutOfRangeException
+	public static bool IsRuntime(this object e) => e is RuntimeException or System.ArgumentException or System.InvalidOperationException or System.NotSupportedException or System.NullReferenceException or System.IndexOutOfRangeException
 		or System.InvalidCastException or System.ArithmeticException or System.ArrayTypeMismatchException or System.Security.SecurityException or System.FormatException;
-	public static bool IsError(this System.Exception e) => e is Error or System.OutOfMemoryException or System.StackOverflowException or System.TypeInitializationException or System.TypeLoadException;
+	public static bool IsError(this object e) => e is Error or System.OutOfMemoryException or System.StackOverflowException or System.TypeInitializationException or System.TypeLoadException;
 	/// <summary>The message of an exception that only has a cause.</summary>
 	public static string TextOf(object cause) => cause switch { null => null, System.Exception e => ToText(e), _ => Strings.Of(cause) };
 	public static string ToText(this System.Exception e) => e.GetType().FullName + (string.IsNullOrEmpty(e.Message) ? "" : ": " + e.Message);
@@ -210,7 +210,10 @@ public static class Strings {
 	}
 }
 
-public sealed class StringBuilder : CharSequence {
+public sealed class StringBuilder : CharSequence, Appendable {
+	Appendable Appendable.Append(CharSequence s) => Append(s);
+	Appendable Appendable.Append(char c) => Append(c);
+	Appendable Appendable.Append(string s) => Append(s);
 	private readonly System.Text.StringBuilder all;
 	public StringBuilder() => all = new();
 	public StringBuilder(int capacity) => all = new(capacity);
@@ -248,7 +251,10 @@ public sealed class StringJoiner(CharSequence between) {
 }
 
 public static class Integer {
-	public const int MAX_VALUE = int.MaxValue, MIN_VALUE = int.MinValue, SIZE = 32;
+	public const int MAX_VALUE = int.MaxValue, MIN_VALUE = int.MinValue, SIZE = 32, BYTES = 4;
+	public static readonly System.Type TYPE = typeof(int);
+	public static int HashCode(int i) => i;
+	public static string ToString(int i, int radix) => Long.ToString(i, radix);
 	public static int IntValue(this int? i) => i.Value;
 	public static long LongValue(this int? i) => i.Value;
 	public static int CompareTo(this int? a, int? b) => a.Value.CompareTo(b.Value);
@@ -280,6 +286,16 @@ public static class Integer {
 }
 public static class Long {
 	public const long MAX_VALUE = long.MaxValue, MIN_VALUE = long.MinValue;
+	public const int BYTES = 8, SIZE = 64;
+	public static readonly System.Type TYPE = typeof(long);
+	public static int CompareUnsigned(long a, long b) => ((ulong)a).CompareTo((ulong)b);
+	public static long? ValueOf(string s) => ParseLong(s);
+	public static string ToString(long i, int radix) {
+		if (i == 0) return "0";
+		System.Text.StringBuilder all = new();
+		for (System.Int128 left = System.Int128.Abs(i); left > 0; left /= radix) all.Insert(0, "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(left % radix)]);
+		return (i < 0 ? "-" : "") + all;
+	}
 	public static int HashCode(long l) => (int)(l ^ l >>> 32);
 	internal static long Parse(string s, int radix, bool sign) {
 		System.Numerics.BigInteger value = 0;
@@ -310,14 +326,19 @@ public static class Long {
 	public static string ToText(this long? i) => Strings.ValueOf(i.Value);
 	public static long? ValueOf(long i) => i;
 }
-public static class Short { public const short MAX_VALUE = short.MaxValue; }
+public static class Short { public const short MAX_VALUE = short.MaxValue, MIN_VALUE = short.MinValue; public const int BYTES = 2, SIZE = 16; public static readonly System.Type TYPE = typeof(short); }
 public static class Byte {
+	public const int BYTES = 1, SIZE = 8;
+	/// <summary>Of the signed byte of Java.</summary>
+	public const byte MAX_VALUE = 127, MIN_VALUE = 128;
+	public static readonly System.Type TYPE = typeof(byte);
 	public static int CompareUnsigned(byte a, byte b) => a - b;
 	public static byte? ValueOf(byte b) => b;
 }
-public static class Float { public static float? ValueOf(float f) => f; }
+public static class Float { public static readonly System.Type TYPE = typeof(float); public static float? ValueOf(float f) => f; }
 public static class Double {
 	public const double NaN = double.NaN;
+	public static readonly System.Type TYPE = typeof(double);
 	public static bool IsNaN(double d) => double.IsNaN(d);
 	public static double ParseDouble(string s) => double.TryParse(s.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : throw new NumberFormatException("For input string: \"" + s + "\"");
 	public static double? ValueOf(double d) => d;
@@ -331,6 +352,8 @@ public static class Number {
 public static class Boolean {
 	public static readonly bool? TRUE = true, FALSE = false;
 	public static bool BooleanValue(this bool? b) => b.Value;
+	public static bool GetBoolean(string name) => ParseBoolean(JavaSystem.GetProperty(name));
+	public static int HashCode(bool b) => b ? 1231 : 1237;
 	public static bool ParseBoolean(string s) => "true".Equals(s, System.StringComparison.OrdinalIgnoreCase);
 	public static string ToString(bool b) => b ? "true" : "false";
 	public static string ToText(bool b) => b ? "true" : "false";
@@ -339,6 +362,8 @@ public static class Boolean {
 	public static bool? ValueOf(bool b) => b;
 }
 public static class Character {
+	public static int Compare(char a, char b) => a - b;
+	public static string ToString(char c) => c.ToString();
 	public static char CharValue(this char? c) => c.Value;
 	public static int Digit(char c, int radix) {
 		int d = c switch { >= '0' and <= '9' => c - '0', >= 'a' and <= 'z' => c - 'a' + 10, >= 'A' and <= 'Z' => c - 'A' + 10, _ => -1 };
@@ -395,6 +420,12 @@ public static class JavaSystem {
 	public static int IdentityHashCode(object o) => RuntimeHelpers.GetHashCode(o);
 	public static string Getenv(string name) => System.Environment.GetEnvironmentVariable(name);
 	internal static readonly System.Collections.Generic.Dictionary<string, string> properties = new();
+	public static Properties GetProperties() {
+		Properties all = new();
+		foreach (string name in new[] { "os.name", "user.home", "user.name", "user.dir", "java.io.tmpdir", "java.version", "java.vendor", "file.separator", "path.separator", "line.separator" }) if (GetProperty(name) is { } value) all.SetProperty(name, value);
+		foreach (var (name, value) in properties) all.SetProperty(name, value);
+		return all;
+	}
 	public static string GetProperty(string name) => properties.TryGetValue(name, out string set) ? set : name switch {
 		"os.name" => System.OperatingSystem.IsWindows() ? "Windows" : System.OperatingSystem.IsLinux() || System.OperatingSystem.IsAndroid() ? "Linux" : "Mac OS X",
 		"user.home" => System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),
@@ -461,11 +492,17 @@ public sealed class Method(System.Reflection.MethodInfo of) {
 		}
 	}
 }
-public static class Modifier { public const int STATIC = 8; }
+public static class Modifier {
+	public const int PUBLIC = 1, STATIC = 8, FINAL = 16;
+	public static bool IsPublic(int m) => (m & PUBLIC) != 0;
+	public static bool IsStatic(int m) => (m & STATIC) != 0;
+	public static bool IsFinal(int m) => (m & FINAL) != 0;
+}
 public sealed class Field(System.Reflection.FieldInfo of) {
 	public string GetName() => of.Name;
 	public void SetAccessible(bool on) { }
-	public int GetModifiers() => of.IsStatic ? Modifier.STATIC : 0;
+	public int GetModifiers() => (of.IsStatic ? Modifier.STATIC : 0) | (of.IsPublic ? Modifier.PUBLIC : 0) | (of.IsInitOnly || of.IsLiteral ? Modifier.FINAL : 0);
+	public byte GetByte(object on) => (byte)Get(on);
 	public new System.Type GetType() => of.FieldType;
 	public object Get(object on) => of.GetValue(on);
 	public void Set(object on, object value) => of.SetValue(on, value);
@@ -474,18 +511,30 @@ public sealed class Package(System.Type of) {
 	public string GetImplementationVersion() => of.Assembly.GetName().Version?.ToString();
 	public string GetName() => of.Namespace;
 }
-public class ClassLoader {
-	/// <summary>Where resources are looked for: Java has them on its class path.</summary>
+/// <summary>Reads what Java has on its class path: files embedded into the assembly under their name in Java, compared without regard to case because the namespaces of C# begin with capitals.</summary>
+public class ClassLoader(System.Reflection.Assembly of = null) {
+	/// <summary>Where files are looked for that no assembly has.</summary>
 	public static string Folder;
-	private static File Find(string name) => Folder != null && System.IO.Path.Combine(Folder, name.Replace("NGit/", "org/eclipse/jgit/")) is var f && System.IO.File.Exists(f) ? new(f) : null;
+	/// <summary>How the namespaces of C# are called in Java.</summary>
+	public static readonly System.Collections.Generic.Dictionary<string, string> Roots = new() { ["NGit/"] = "org/eclipse/jgit/", ["SshdSharp/"] = "org/apache/sshd/" };
+	private static readonly ClassLoader system = new(typeof(ClassLoader).Assembly);
+	public static ClassLoader GetSystemClassLoader() => system;
+	/// <summary>Classes are not found by their name, which would keep the trimmer from its work.</summary>
+	public System.Type LoadClass(string name) => throw new ClassNotFoundException(name);
+	private static string InJava(string name) {
+		foreach (var (net, java) in Roots) if (name.StartsWith(net, System.StringComparison.Ordinal)) return java + name[net.Length..];
+		return name;
+	}
+	private static File Find(string name) => Folder != null && System.IO.Path.Combine(Folder, InJava(name)) is var f && System.IO.File.Exists(f) ? new(f) : null;
+	private System.Func<System.IO.Stream> Embedded(string name) => of?.GetManifestResourceNames().FirstOrDefault(n => n.Equals(InJava(name), System.StringComparison.OrdinalIgnoreCase)) is { } found ? () => of.GetManifestResourceStream(found) : null;
 	public Enumeration<URL> GetResources(string name) => Collections.EmptyEnumeration<URL>();
-	public URL GetResource(string name) => Find(name)?.ToURI().ToURL();
-	public InputStream GetResourceAsStream(string name) => Find(name) is { } f ? new FileInputStream(f) : null;
+	public URL GetResource(string name) => Find(name)?.ToURI().ToURL() ?? (Embedded(name) is { } open ? new URL("jar:embedded:/" + InJava(name), open) : null);
+	public InputStream GetResourceAsStream(string name) => Find(name) is { } f ? new FileInputStream(f) : Embedded(name) is { } open ? new NetInputStream(open()) : null;
 }
 
 public static class Classes {
 	private const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance;
-	private static readonly ClassLoader loader = new();
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<System.Reflection.Assembly, ClassLoader> loaders = new();
 	public static string GetName(this System.Type t) => t.FullName;
 	public static string GetCanonicalName(this System.Type t) => t.FullName.Replace('+', '.');
 	public static string GetSimpleName(this System.Type t) => t.Name.Split('`')[0];
@@ -493,9 +542,9 @@ public static class Classes {
 	public static bool IsInstance(this System.Type t, object o) => t.IsInstanceOfType(o);
 	public static bool IsAssignableFrom(this System.Type t, System.Type other) => t.IsAssignableFrom(other);
 	public static object Cast(this System.Type t, object o) => o == null || t.IsInstanceOfType(o) ? o : throw new System.InvalidCastException("Cannot cast " + o.GetType() + " to " + t);
-	public static ClassLoader GetClassLoader(this System.Type t) => loader;
-	public static InputStream GetResourceAsStream(this System.Type t, string name) => loader.GetResourceAsStream(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
-	public static URL GetResource(this System.Type t, string name) => loader.GetResource(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
+	public static ClassLoader GetClassLoader(this System.Type t) => loaders.GetOrAdd(t.Assembly, a => new(a));
+	public static InputStream GetResourceAsStream(this System.Type t, string name) => t.GetClassLoader().GetResourceAsStream(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
+	public static URL GetResource(this System.Type t, string name) => t.GetClassLoader().GetResource(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
 	public static Field GetDeclaredField(this System.Type t, string name) => t.GetField(name, Any) is { } f ? new Field(f) : throw new System.MissingFieldException(t.FullName, name);
 	public static Method GetDeclaredMethod(this System.Type t, string name, params System.Type[] types) => GetMethod(t, name, types);
 	public static Package GetPackage(this System.Type t) => new(t);
@@ -513,6 +562,7 @@ public static class Classes {
 
 public static class ServiceLoader {
 	public static ServiceLoader<S> Load<S>(System.Type type) => new();
+	public static ServiceLoader<S> Load<S>(System.Type type, ClassLoader from) => new();
 }
 /// <summary>Finds nothing: what can be exchanged is set by the program.</summary>
 public sealed class ServiceLoader<S> : Iterable<S> { public Iterator<S> Iterator() => new EnumeratorIterator<S>(System.Array.Empty<S>()); }
@@ -558,11 +608,31 @@ public class ReferenceQueue<T> {
 	public Reference<T> Poll() => all.TryDequeue(out Reference<T> r) ? r : null;
 }
 
-public class BigInteger(System.Numerics.BigInteger value) {
-	private readonly System.Numerics.BigInteger value = value;
-	public static readonly BigInteger ZERO = new(0);
+public class BigInteger : Comparable<BigInteger> {
+	private readonly System.Numerics.BigInteger value;
+	public static readonly BigInteger ZERO = new(0), ONE = new(1), TWO = new(2);
+	internal BigInteger(System.Numerics.BigInteger value) => this.value = value;
+	private BigInteger(int value) => this.value = value;
+	public BigInteger(byte[] b) => value = b.Length == 0 ? throw new NumberFormatException("Zero length BigInteger") : new(b, false, true);
+	public BigInteger(int sign, byte[] b) => value = new System.Numerics.BigInteger(b, true, true) * sign;
+	public BigInteger(string text, int radix) {
+		foreach (char c in text) value = value * radix + (Character.Digit(c, radix) is >= 0 and var d ? d : throw new NumberFormatException("For input string: \"" + text + "\""));
+	}
+	public static BigInteger ValueOf(long n) => new(new System.Numerics.BigInteger(n));
+	public virtual byte[] ToByteArray() => value.ToByteArray(false, true);
+	public virtual int BitLength() => (int)(value.Sign < 0 ? (-value - 1).GetBitLength() : value.GetBitLength()) is var n && value.IsZero ? 0 : n;
+	public virtual int Signum() => value.Sign;
+	public virtual int IntValue() => (int)(uint)(value & uint.MaxValue);
+	public virtual long LongValue() => (long)(ulong)(value & ulong.MaxValue);
+	public virtual BigInteger Add(BigInteger o) => new(value + o.value);
+	public virtual BigInteger Subtract(BigInteger o) => new(value - o.value);
+	public virtual BigInteger Multiply(BigInteger o) => new(value * o.value);
+	public virtual BigInteger Remainder(BigInteger o) => new(value % o.value);
+	public virtual BigInteger Mod(BigInteger o) => new(value % o.value is var r && r.Sign < 0 ? r + o.value : r);
+	public virtual BigInteger ModPow(BigInteger e, BigInteger m) => new(System.Numerics.BigInteger.ModPow(value, e.value, m.value) is var r && r.Sign < 0 ? r + m.value : r);
 	public virtual BigInteger SetBit(int n) => new(value | System.Numerics.BigInteger.One << n);
 	public virtual bool TestBit(int n) => !(value >> n).IsEven;
+	public virtual int CompareTo(BigInteger o) => value.CompareTo(o.value);
 	public override bool Equals(object o) => o is BigInteger b && b.value == value;
 	public override int GetHashCode() => value.GetHashCode();
 	public override string ToString() => value.ToString();

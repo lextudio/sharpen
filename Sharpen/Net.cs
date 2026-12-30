@@ -84,6 +84,9 @@ public sealed class URL {
 			throw new MalformedURLException(e.Message);
 		}
 	}
+	private readonly System.Func<System.IO.Stream> open;
+	/// <summary>Of something inside an assembly.</summary>
+	internal URL(string text, System.Func<System.IO.Stream> open) : this(text) => this.open = open;
 	public URL(string text) {
 		of = Parse(text);
 		if (of.scheme == null) throw new MalformedURLException("no protocol: " + text);
@@ -101,9 +104,10 @@ public sealed class URL {
 	public URI ToURI() => of;
 	public URLConnection OpenConnection() => OpenConnection(null);
 	public URLConnection OpenConnection(Proxy p) => GetProtocol() switch { "https" => new HttpsURLConnection(this, p), "http" => new HttpURLConnection(this, p), _ => throw new System.IO.IOException("Cannot open " + this) };
-	public InputStream OpenStream() => GetProtocol() == "file" ? new FileInputStream(new System.Uri(of.text).LocalPath) : OpenConnection().GetInputStream();
+	public InputStream OpenStream() => open != null ? new NetInputStream(open()) : GetProtocol() == "file" ? new FileInputStream(new System.Uri(of.text).LocalPath) : OpenConnection().GetInputStream();
 	public override bool Equals(object o) => o is URL u && u.of.Equals(of);
 	public override int GetHashCode() => of.GetHashCode();
+	public string ToExternalForm() => of.text;
 	public override string ToString() => of.text;
 }
 public static class URLEncoder { public static string Encode(string s, Charset cs) => string.Concat(cs.encoding.GetBytes(s).Select(b => b < 128 && (char.IsAsciiLetterOrDigit((char)b) || "-_.*".Contains((char)b)) ? ((char)b).ToString() : b == ' ' ? "+" : "%" + b.ToString("X2"))); }
@@ -124,7 +128,7 @@ public class ProxySelector {
 }
 public class PasswordAuthentication(string user, char[] password) { public string GetUserName() => user; public char[] GetPassword() => password; }
 public abstract class Authenticator {
-	protected internal virtual PasswordAuthentication GetPasswordAuthentication() => null;
+	protected virtual PasswordAuthentication GetPasswordAuthentication() => null;
 	protected internal string GetRequestingHost() => null;
 	protected internal int GetRequestingPort() => -1;
 }
@@ -173,7 +177,16 @@ public class HttpCookie(string name, string value) {
 
 public interface TrustManager { }
 public interface KeyManager { }
-public class X509Certificate(System.Security.Cryptography.X509Certificates.X509Certificate2 of) { public System.Security.Cryptography.X509Certificates.X509Certificate2 Net => of; }
+public class X509Certificate(System.Security.Cryptography.X509Certificates.X509Certificate2 of) : Certificate {
+	public System.Security.Cryptography.X509Certificates.X509Certificate2 Net => of;
+	public override byte[] GetEncoded() => of.RawData;
+	private sealed class Encoded(System.Security.Cryptography.X509Certificates.PublicKey of) : PublicKey {
+		public string GetAlgorithm() => of.Oid.FriendlyName;
+		public string GetFormat() => "X.509";
+		public byte[] GetEncoded() => of.ExportSubjectPublicKeyInfo();
+	}
+	public override PublicKey GetPublicKey() => new Encoded(of.PublicKey);
+}
 public interface X509TrustManager : TrustManager { X509Certificate[] GetAcceptedIssuers(); void CheckClientTrusted(X509Certificate[] certs, string type); void CheckServerTrusted(X509Certificate[] certs, string type); }
 public interface SSLSession { }
 public interface HostnameVerifier { bool Verify(string host, SSLSession s); }
@@ -348,17 +361,49 @@ public class HttpsURLConnection(URL url, Proxy proxy) : HttpURLConnection(url, p
 	public virtual void SetSSLSocketFactory(SSLSocketFactory f) { }
 }
 
+public sealed class Inet4Address(System.Net.IPAddress of, string name) : InetAddress(of, name) { }
+public sealed class NetworkInterface(System.Net.NetworkInformation.NetworkInterface of) {
+	private sealed class All<E>(System.Collections.Generic.IEnumerator<E> all) : Enumeration<E> {
+		private bool has = all.MoveNext();
+		public bool HasMoreElements() => has;
+		public E NextElement() {
+			if (!has) throw new NoSuchElementException();
+			E e = all.Current;
+			has = all.MoveNext();
+			return e;
+		}
+	}
+	public static Enumeration<NetworkInterface> GetNetworkInterfaces() => new All<NetworkInterface>(System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().Select(i => new NetworkInterface(i)).GetEnumerator());
+	public Enumeration<InetAddress> GetInetAddresses() => new All<InetAddress>(of.GetIPProperties().UnicastAddresses.Select(a => InetAddress.Make(a.Address, a.Address.ToString())).GetEnumerator());
+	public string GetName() => of.Name;
+}
 public class InetAddress(System.Net.IPAddress of, string name) {
 	internal readonly System.Net.IPAddress of = of;
-	public static InetAddress GetByName(string host) {
+	internal static InetAddress Make(System.Net.IPAddress a, string name) => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? new Inet4Address(a, name) : new InetAddress(a, name);
+	public static InetAddress GetByAddress(byte[] address) => Make(new(address), new System.Net.IPAddress(address).ToString());
+	public static InetAddress[] GetAllByName(string host) {
 		try {
-			return new(System.Net.IPAddress.TryParse(host, out var a) ? a : System.Net.Dns.GetHostAddresses(host)[0], host);
+			return System.Net.IPAddress.TryParse(host, out var one) ? [Make(one, host)] : System.Net.Dns.GetHostAddresses(host).Select(a => Make(a, host)).ToArray();
 		} catch (System.Net.Sockets.SocketException) {
 			throw new UnknownHostException(host);
 		}
 	}
-	public static InetAddress GetLocalHost() => new(System.Net.IPAddress.Loopback, System.Net.Dns.GetHostName());
-	public static InetAddress GetLoopbackAddress() => new(System.Net.IPAddress.Loopback, "localhost");
+	public virtual byte[] GetAddress() => of.GetAddressBytes();
+	private byte[] Bytes => of.GetAddressBytes();
+	private bool IsFour => of.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
+	public virtual bool IsAnyLocalAddress() => of.Equals(System.Net.IPAddress.Any) || of.Equals(System.Net.IPAddress.IPv6Any);
+	public virtual bool IsLoopbackAddress() => System.Net.IPAddress.IsLoopback(of);
+	public virtual bool IsLinkLocalAddress() => IsFour ? Bytes[0] == 169 && Bytes[1] == 254 : of.IsIPv6LinkLocal;
+	public virtual bool IsMulticastAddress() => IsFour ? (Bytes[0] & 0xf0) == 0xe0 : of.IsIPv6Multicast;
+	public static InetAddress GetByName(string host) {
+		try {
+			return Make(System.Net.IPAddress.TryParse(host, out var a) ? a : System.Net.Dns.GetHostAddresses(host)[0], host);
+		} catch (System.Net.Sockets.SocketException) {
+			throw new UnknownHostException(host);
+		}
+	}
+	public static InetAddress GetLocalHost() => Make(System.Net.IPAddress.Loopback, System.Net.Dns.GetHostName());
+	public static InetAddress GetLoopbackAddress() => Make(System.Net.IPAddress.Loopback, "localhost");
 	public virtual string GetHostName() => name;
 	public virtual string GetHostAddress() => of.ToString();
 	public virtual string GetCanonicalHostName() {
@@ -374,19 +419,33 @@ public class InetAddress(System.Net.IPAddress of, string name) {
 }
 public abstract class SocketAddress { }
 public class InetSocketAddress(InetAddress given, int port) : SocketAddress {
-	private readonly InetAddress address = given ?? new InetAddress(System.Net.IPAddress.Any, "0.0.0.0");
+	private readonly InetAddress address = given ?? new Inet4Address(System.Net.IPAddress.Any, "0.0.0.0");
+	private readonly string unknown;
 	public InetSocketAddress(int port) : this((InetAddress)null, port) { }
-	public InetSocketAddress(string host, int port) : this(InetAddress.GetByName(host), port) { }
+	public InetSocketAddress(string host, int port) : this(Find(host), port) {
+		if (address == nowhere) (address, unknown) = (null, host);
+	}
+	private static readonly InetAddress nowhere = new(System.Net.IPAddress.None, "");
+	private static InetAddress Find(string host) {
+		try {
+			return InetAddress.GetByName(host);
+		} catch (UnknownHostException) {
+			return nowhere;
+		}
+	}
+	/// <summary>A host that was not found keeps its name, for a proxy that may know it.</summary>
+	public virtual bool IsUnresolved() => address == null;
+	public virtual string GetHostString() => unknown ?? address.GetHostName();
 	internal InetSocketAddress(System.Net.IPEndPoint p) : this(Plain(p.Address), p.Port) { }
 	/// <summary>The sockets of .NET speak both versions of IP, and then name an address of version 4 inside one of version 6.</summary>
-	private static InetAddress Plain(System.Net.IPAddress a) => a.Equals(System.Net.IPAddress.IPv6Any) ? null : a.IsIPv4MappedToIPv6 ? new(a.MapToIPv4(), a.MapToIPv4().ToString()) : new(a, a.ToString());
+	private static InetAddress Plain(System.Net.IPAddress a) => a.Equals(System.Net.IPAddress.IPv6Any) ? null : a.IsIPv4MappedToIPv6 ? InetAddress.Make(a.MapToIPv4(), a.MapToIPv4().ToString()) : InetAddress.Make(a, a.ToString());
 	public virtual InetAddress GetAddress() => address;
 	public virtual int GetPort() => port;
-	public virtual string GetHostName() => address.GetHostName();
+	public virtual string GetHostName() => GetHostString();
 	internal System.Net.IPEndPoint Net => new(address.of, port);
-	public override bool Equals(object o) => o is InetSocketAddress a && a.address.Equals(address) && a.GetPort() == port;
-	public override int GetHashCode() => address.GetHashCode() + port;
-	public override string ToString() => address + ":" + port;
+	public override bool Equals(object o) => o is InetSocketAddress a && a.GetPort() == port && Equals(a.address, address) && a.unknown == unknown;
+	public override int GetHashCode() => (address?.GetHashCode() ?? unknown.GetHashCode()) + port;
+	public override string ToString() => (address?.ToString() ?? unknown + "/<unresolved>") + ":" + port;
 }
 public class Socket : Closeable {
 	private readonly System.Net.Sockets.Socket of;

@@ -155,6 +155,8 @@ public sealed class Pattern {
 	public string[] Split(CharSequence s) => s.ToString().SplitRegex(text);
 	public override string ToString() => text;
 }
+/// <summary>In C# a class cannot have a method of its own name.</summary>
+public static class PatternExtensions { public static string Pattern(this Pattern p) => p.ToString(); }
 public sealed class Matcher(Pattern pattern, string text) {
 	private Regex.Match match;
 	private int next;

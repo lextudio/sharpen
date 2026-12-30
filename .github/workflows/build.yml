@@ -1,0 +1,36 @@
+name: Build
+
+# A tag also publishes the package. What tests the converter are the libraries that are converted with it.
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - shell: pwsh
+        run: ./pack.ps1 -Tag '${{ github.ref_type == 'tag' && github.ref_name || '' }}'
+      # With the .snupkg, which GitHub Packages does not take.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/packages
+          if-no-files-found: error
+      - if: github.ref_type == 'tag'
+        run: dotnet nuget push 'artifacts/packages/*.nupkg' --source https://nuget.pkg.github.com/lextudio/index.json --api-key '${{ secrets.GITHUB_TOKEN }}' --skip-duplicate --no-symbols
