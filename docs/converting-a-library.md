@@ -1,0 +1,85 @@
+# Converting a Java library
+
+What it takes to turn a Java library into a C# one that can follow its upstream. What goes wrong on the way is in [pitfalls.md](pitfalls.md).
+
+## Is it worth it?
+
+Convert when there is no .NET library that is maintained well enough, the Java one is, and you need to follow its versions. Do not convert what a
+small amount of C# over .NET can do.
+
+Before you decide, look at what the library uses of the Java library and of others. `sharpen.Needs` lists it (types, members, how often):
+
+```
+java -cp <converter classes and jars> sharpen.Needs <source folder> <class path>
+```
+
+The support library has to provide each of these. Reflection, `ServiceLoader`, dynamic proxies, class loading and native code (JNA, JNI) have no
+automatic counterpart.
+
+## The repository of a converted library
+
+| Path | What it is |
+|---|---|
+| `gen/convert.ps1` | the conversion, with `converter/Converter.psm1` from a checkout of this repository beside it |
+| `gen/sources.json` | the Java repository and commit, its jars with their SHA-256, what is left out, what is written in C# instead |
+| `gen/<name>.patch` | the changes of the Java sources |
+| `gen/stubs/` | Java declarations (`native` methods) that stand for what exists in C# only |
+| `<Library>/<Namespace>/` | the converted code. Never edited by hand |
+| `<Library>/own/` | the code written in C# |
+| `tests/` | tests against something that is not converted: the real program, the server, the protocol |
+
+## Steps
+
+1. **Pin the source.** Put repository and commit into `sources.json`. `Get-Sources` fetches it and applies the patch.
+2. **Leave out** what you do not need, with `Remove-Listed`. It fails when a listed file is gone, so the list cannot get stale.
+3. **Make it compile as Java.** `Convert-Java` first rewrites newer words of Java into older ones and runs `javac`. What `javac` refuses, change in
+   the patch.
+4. **Translate.** `Translated N of N files` is the goal. A `FAILED` line names the file; teach the converter the construct, or change the Java.
+5. **Compile the C#.** For each error decide where it belongs:
+
+   | Cause | Change |
+   |---|---|
+   | a member of the Java library is missing | `Sharpen/` |
+   | the converter writes the construct wrongly | `converter/` |
+   | the Java code relies on something that C# cannot express | the patch |
+   | it needs .NET (sockets to an agent, cryptography, files of the system) | a stub, and a class in `own/` |
+
+   Prefer the converter and the library: they help the next version and the next library. A patch has to be kept up to date for ever.
+6. **Test against the outside world.** Compare with the original program or talk to a real server. Tests that only use the converted code on both
+   sides pass when both sides are wrong in the same way.
+7. **Package.** One `.nupkg` with a `.snupkg`, the licence and notices of the original library.
+
+### Changing the Java sources
+
+The work folder is reset on every run. Save your changes into the patch **before** you run the conversion again:
+
+```
+git -C gen/work/<checkout> diff > gen/<name>.patch
+```
+
+### After a change of the converter
+
+Run it over every converted library and read the diff of the generated code. This is the cheapest test there is: a change that should fix one
+construct shows at once where else it acts. See [pitfalls.md](pitfalls.md#a-change-of-the-converter-changes-behaviour-elsewhere).
+
+## A library on top of a converted library
+
+Put the sources of both into one folder and give `Convert-Java` the packages to write:
+
+```powershell
+Convert-Java $java $classes @{ 'org.eclipse.jgit' = 'NGit'; 'org.apache.sshd' = 'SshdSharp' } $target @('org.eclipse.jgit.transport.sshd')
+```
+
+The sources of the lower library are needed although they are not written: overridden names, visibility and variance are decided over all files
+together. Convert them at the same commit and with the same patch as the assembly that the result is compiled against.
+
+## Replacing an existing C# library
+
+When the result has to take the place of a C# library that people already use (as with [Bouncy Castle](https://github.com/lextudio/bc-csharp/tree/generated)),
+matching its public interface is most of the work. There the generator reads the compiled C# library, finds for each Java type and member its
+partner, takes what only the C# library has from its sources, and reports what still differs. Keep its assembly name, version and strong name key,
+and give the support library a namespace of its own so that two converted libraries can be used together.
+
+## Licences
+
+The result is a translation of the original: it keeps its licence, its copyright lines and its notices.

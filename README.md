@@ -10,13 +10,18 @@ Converts Java libraries to C#, as whole libraries and again for each of their ve
 The converted code keeps the types and methods of Java, in the namespace `Sharpen`; what .NET itself creates, throws or prints has the .NET type.
 Nothing is found by its name at run time, so that programs may be trimmed or compiled ahead.
 
+## Documentation
+
+- [Converting a Java library](docs/converting-a-library.md): the steps, the layout of the repository, where to correct what.
+- [Pitfalls](docs/pitfalls.md): what goes wrong, by what you see.
+
 ## Who uses it
 
 - [NGit](https://github.com/lextudio/ngit), Eclipse JGit in C#
 - [SshdSharp](https://github.com/lextudio/sshd-sharp), Apache MINA SSHD in C#
 - [Bouncy Castle](https://github.com/lextudio/bc-csharp/tree/generated), generated from the Java library
 
-NGit and Bouncy Castle still have copies of their own. The changes that Bouncy Castle needed are in the branch `bouncycastle` and not merged yet.
+Bouncy Castle still has a copy of its own. The changes that it needed are in the branch `bouncycastle` and not merged yet.
 
 ## A conversion
 
