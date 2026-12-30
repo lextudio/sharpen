@@ -10,6 +10,7 @@ public abstract class Buffer {
 	public int Capacity() => capacity;
 	public int Limit() => limit;
 	public int Position() => position;
+	public Buffer Position(int n) { position = n; return this; }
 	public int Remaining() => limit - position;
 	public bool HasRemaining() => position < limit;
 	private protected int Advance(int n) {
@@ -34,7 +35,7 @@ public class ByteBuffer : Buffer, Comparable<ByteBuffer> {
 	internal System.Span<byte> Left => new(all, offset + position, Remaining());
 	public new int Limit() => limit;
 	public new int Position() => position;
-	public ByteBuffer Position(int n) { position = n; return this; }
+	public new ByteBuffer Position(int n) { position = n; return this; }
 	public ByteBuffer Limit(int n) { limit = n; position = System.Math.Min(position, n); return this; }
 	public ByteBuffer Flip() { (limit, position, mark) = (position, 0, -1); return this; }
 	public ByteBuffer Clear() { (limit, position, mark) = (capacity, 0, -1); return this; }
@@ -190,9 +191,9 @@ public static class Channels {
 	private sealed class In(ReadableByteChannel c) : InputStream {
 		public override int Read() {
 			byte[] one = new byte[1];
-			return Read(one, 0, 1) < 1 ? -1 : one[0];
+			return ReadInto(one, 0, 1) < 1 ? -1 : one[0];
 		}
-		public override int Read(byte[] b, int off, int len) => len == 0 ? 0 : c.Read(ByteBuffer.Wrap(b, off, len));
+		public override int ReadInto(byte[] b, int off, int len) => len == 0 ? 0 : c.Read(ByteBuffer.Wrap(b, off, len));
 		public override void Close() => c.Close();
 	}
 	private sealed class Out(WritableByteChannel c) : OutputStream {

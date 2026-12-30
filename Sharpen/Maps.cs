@@ -147,7 +147,25 @@ internal class MapEntry<K, V> : Map.Entry<K, V> {
 }
 
 /// <summary>Always keeps the order in which the keys came, so that a run does not depend on the hash codes.</summary>
-public class HashMap<K, V> : AbstractMap<K, V> {
+/** The entries where the types are not known. */
+public interface RawMap {
+	System.Collections.Generic.IEnumerable<(object key, object value)> Raw();
+	int RawSize { get; }
+	bool RawContains(object key);
+	object RawGet(object key);
+	void RawPut(object key, object value);
+	void RawRemove(object key);
+	void RawClear();
+}
+
+public class HashMap<K, V> : AbstractMap<K, V>, RawMap {
+	System.Collections.Generic.IEnumerable<(object key, object value)> RawMap.Raw() { for (MapEntry<K, V> e = first; e != null; e = e.after) yield return (e.key, e.value); }
+	int RawMap.RawSize => Size();
+	bool RawMap.RawContains(object key) => ContainsKey(key);
+	object RawMap.RawGet(object key) => Get(key);
+	void RawMap.RawPut(object key, object value) => Put((K)key, (V)value);
+	void RawMap.RawRemove(object key) => Remove(key);
+	void RawMap.RawClear() => Clear();
 	private MapEntry<K, V>[] table;
 	private MapEntry<K, V> first, last;
 	private int size, changes;
@@ -431,6 +449,10 @@ public class TreeMap<K, V> : AbstractMap<K, V>, NavigableMap<K, V> {
 public class EnumMap<K, V>(System.Type type) : TreeMap<K, V> { }
 
 public static class Collections {
+	public static readonly Set<object> EMPTY_SET = EmptySet<object>();
+	public static readonly List<object> EMPTY_LIST = EmptyList<object>();
+	public static Map<K, V> SynchronizedMap<K, V>(Map<K, V> m) => new LockedMap<K, V>(m);
+	public static Set<E> SynchronizedSet<E>(Set<E> s) => s;
 	/// <summary>A list of a subclass is not a list of the class in C#, so it gets a copy.</summary>
 	public static List<T> ListOf<T>(Iterable<T> all) => all is null or List<T> ? (List<T>)all : new ArrayList<T>(all);
 	public static Set<T> SetOf<T>(Iterable<T> all) => all is null or Set<T> ? (Set<T>)all : new HashSet<T>(all);
@@ -544,6 +566,18 @@ public static class Arrays {
 		for (int i = 0; i < a; i++) all[i] = new T[b];
 		return all;
 	}
+	public static T[][][][] New<T>(int a, int b, int c, int d) {
+		T[][][][] all = new T[a][][][];
+		for (int i = 0; i < a; i++) all[i] = New<T>(b, c, d);
+		return all;
+	}
+	public static T[][][] New<T>(int a, int b, int c) {
+		T[][][] all = new T[a][][];
+		for (int i = 0; i < a; i++) all[i] = New<T>(b, c);
+		return all;
+	}
+	public static bool DeepEquals(System.Array a, System.Array b) => System.Collections.StructuralComparisons.StructuralEqualityComparer.Equals(a, b);
+	public static int DeepHashCode(System.Array a) => System.Collections.StructuralComparisons.StructuralEqualityComparer.GetHashCode(a);
 	private sealed class Fixed<E>(E[] all) : AbstractList<E> {
 		public override int Size() => all.Length;
 		public override E Get(int index) => all[index];

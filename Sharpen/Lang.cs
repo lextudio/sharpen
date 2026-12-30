@@ -14,6 +14,7 @@ public class Error : System.Exception {
 	public Error(string message, System.Exception cause) : base(message, cause) { }
 }
 public class AssertionError : Error { public AssertionError() { } public AssertionError(object message) : base(Strings.Of(message)) { } public AssertionError(string message, System.Exception cause) : base(message, cause) { } }
+public class StackOverflowError : Error { }
 public class LinkageError : Error { public LinkageError(string message) : base(message) { } public LinkageError(string message, System.Exception cause) : base(message, cause) { } }
 public class InternalError : Error { public InternalError(string message) : base(message) { } }
 public class ServiceConfigurationError : Error { public ServiceConfigurationError(string message) : base(message) { } }
@@ -26,9 +27,10 @@ public class ClassNotFoundException(string message) : System.Exception(message) 
 public class NoSuchMethodException(string message) : System.Exception(message) { }
 public class IllegalAccessException(string message) : System.Exception(message) { }
 public class InstantiationException(string message) : System.Exception(message) { }
-public class InvocationTargetException(string message, System.Exception cause) : System.Exception(message, cause) { }
+public class InvocationTargetException(string message, System.Exception cause) : System.Exception(message, cause) { public System.Exception GetTargetException() => InnerException; }
 
 /// <summary>What Throwable has and an exception of .NET has not.</summary>
+public interface HasCause { System.Exception GetCause(); }
 public static class Throwables {
 	private sealed class More { internal System.Exception cause; internal System.Collections.Generic.List<System.Exception> suppressed = new(); }
 	private static readonly ConditionalWeakTable<System.Exception, More> more = new();
@@ -40,7 +42,7 @@ public static class Throwables {
 	/// <summary>The message of an exception that only has a cause.</summary>
 	public static string TextOf(object cause) => cause switch { null => null, System.Exception e => ToText(e), _ => Strings.Of(cause) };
 	public static string ToText(this System.Exception e) => e.GetType().FullName + (string.IsNullOrEmpty(e.Message) ? "" : ": " + e.Message);
-	public static System.Exception GetCause(this System.Exception e) => e.InnerException ?? (more.TryGetValue(e, out More m) ? m.cause : null);
+	public static System.Exception GetCause(this System.Exception e) => e is HasCause of ? of.GetCause() : e.InnerException ?? (more.TryGetValue(e, out More m) ? m.cause : null);
 	public static System.Exception InitCause(this System.Exception e, System.Exception cause) {
 		more.GetOrCreateValue(e).cause = cause;
 		return e;
@@ -77,6 +79,7 @@ public sealed class StringChars(string text) : CharSequence {
 
 /// <summary>The methods of a Java string, which never look at the language of the user.</summary>
 public static class Strings {
+	public static bool RegionMatches(this string s, bool noCase, int at, string o, int from, int n) => at >= 0 && from >= 0 && at + n <= s.Length && from + n <= o.Length && string.Compare(s, at, o, from, n, noCase ? System.StringComparison.OrdinalIgnoreCase : System.StringComparison.Ordinal) == 0;
 	private const System.StringComparison Exact = System.StringComparison.Ordinal;
 	public static readonly Comparator<string> CASE_INSENSITIVE_ORDER = new ComparatorLambda<string>(CompareToIgnoreCase);
 
@@ -210,9 +213,11 @@ public static class Strings {
 	}
 }
 
-public sealed class StringBuilder : CharSequence {
+public class StringBuffer : StringBuilder { public StringBuffer() { } public StringBuffer(string s) : base(s) { } public StringBuffer(int n) { } }
+public class StringBuilder : CharSequence {
 	private readonly System.Text.StringBuilder all;
 	public StringBuilder() => all = new();
+	public void EnsureCapacity(int n) => all.EnsureCapacity(n);
 	public StringBuilder(int capacity) => all = new(capacity);
 	public StringBuilder(string text) => all = new(text);
 	public int Length() => all.Length;
@@ -248,6 +253,11 @@ public sealed class StringJoiner(CharSequence between) {
 }
 
 public static class Integer {
+	public static string ToString(int l, int radix) { if (l == 0) return "0"; string r = ""; long v = System.Math.Abs((long)l); for (; v > 0; v /= radix) r = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(v % radix)] + r; return l < 0 ? "-" + r : r; }
+	public static string ToBinaryString(int l) => System.Convert.ToString(l, 2);
+	public static byte ByteValue(this int? i) => unchecked((byte)i.Value);
+	public static int ReverseBytes(int l) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(l);
+	public static int Reverse(int l) { uint r = 0, u = (uint)l; for (int i = 0; i < 32; i++, u >>= 1) r = r << 1 | u & 1; return (int)r; }
 	public const int MAX_VALUE = int.MaxValue, MIN_VALUE = int.MinValue, SIZE = 32;
 	public static int IntValue(this int? i) => i.Value;
 	public static long LongValue(this int? i) => i.Value;
@@ -280,6 +290,16 @@ public static class Integer {
 }
 public static class Long {
 	public const long MAX_VALUE = long.MaxValue, MIN_VALUE = long.MinValue;
+	public const int SIZE = 64;
+	public static long RotateLeft(long l, int n) => (long)System.Numerics.BitOperations.RotateLeft((ulong)l, n);
+	public static long RotateRight(long l, int n) => (long)System.Numerics.BitOperations.RotateRight((ulong)l, n);
+	public static long ReverseBytes(long l) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(l);
+	public static long Reverse(long l) { ulong r = 0, u = (ulong)l; for (int i = 0; i < 64; i++, u >>= 1) r = r << 1 | u & 1; return (long)r; }
+	public static long LowestOneBit(long l) => l & -l;
+	public static long HighestOneBit(long l) => l == 0 ? 0 : (long)(1UL << 63 - System.Numerics.BitOperations.LeadingZeroCount((ulong)l));
+	public static long DivideUnsigned(long a, long b) => (long)((ulong)a / (ulong)b);
+	public static int CompareUnsigned(long a, long b) => ((ulong)a).CompareTo((ulong)b);
+	public static string ToBinaryString(long l) => System.Convert.ToString(l, 2);
 	public static int HashCode(long l) => (int)(l ^ l >>> 32);
 	internal static long Parse(string s, int radix, bool sign) {
 		System.Numerics.BigInteger value = 0;
@@ -302,6 +322,7 @@ public static class Long {
 	public static int NumberOfTrailingZeros(long i) => System.Numerics.BitOperations.TrailingZeroCount(i);
 	public static int BitCount(long i) => System.Numerics.BitOperations.PopCount((ulong)i);
 	public static long ParseLong(string s) => Parse(s, 10, true);
+	public static long ParseLong(string s, int radix) => Parse(s, radix, true);
 	public static long ParseUnsignedLong(string s) => Parse(s, 10, false);
 	public static int Signum(long i) => System.Math.Sign(i);
 	public static string ToHexString(long i) => i.ToString("x");
@@ -310,8 +331,9 @@ public static class Long {
 	public static string ToText(this long? i) => Strings.ValueOf(i.Value);
 	public static long? ValueOf(long i) => i;
 }
-public static class Short { public const short MAX_VALUE = short.MaxValue; }
+public static class Short { public const short MAX_VALUE = short.MaxValue; public static short? ValueOf(short n) => n; public static short ShortValue(this short? n) => n.Value; public static int IntValue(this short? n) => n.Value; }
 public static class Byte {
+	public const int SIZE = 8;
 	public static int CompareUnsigned(byte a, byte b) => a - b;
 	public static byte? ValueOf(byte b) => b;
 }
@@ -325,8 +347,10 @@ public static class Double {
 	public static double DoubleValue(this double? d) => d.Value;
 }
 public static class Number {
-	public static int IntValue(object n) => System.Convert.ToInt32(n);
-	public static long LongValue(object n) => System.Convert.ToInt64(n);
+	public static byte ByteValue(object n) => unchecked((byte)LongValue(n));
+	public static short ShortValue(object n) => unchecked((short)LongValue(n));
+	public static int IntValue(object n) => unchecked((int)LongValue(n));
+	public static long LongValue(object n) => n is Org.BouncyCastle.Math.BigInteger b ? b.LongValue : System.Convert.ToInt64(n);
 }
 public static class Boolean {
 	public static readonly bool? TRUE = true, FALSE = false;
@@ -362,6 +386,7 @@ public static class Character {
 }
 
 public static class JavaMath {
+	public static double Floor(double d) => System.Math.Floor(d);
 	public static int Abs(int a) => a == int.MinValue ? a : System.Math.Abs(a);
 	public static long Abs(long a) => a == long.MinValue ? a : System.Math.Abs(a);
 	public static int AddExact(int a, int b) => checked(a + b);
@@ -407,6 +432,10 @@ public static class JavaSystem {
 		"line.separator" => System.Environment.NewLine,
 		_ => null
 	};
+	public static string SetProperty(string name, string value) { string old = GetProperty(name); properties[name] = value; return old; }
+	public static string ClearProperty(string name) { string old = GetProperty(name); properties.Remove(name); return old; }
+	public sealed class PropertyTable { public object Remove(object k) => ClearProperty((string)k); public object Put(object k, object v) => SetProperty((string)k, (string)v); public object Get(object k) => GetProperty((string)k); }
+	public static PropertyTable GetProperties() => new();
 	public static string LineSeparator() => System.Environment.NewLine;
 	public static string GetProperty(string name, string other) => GetProperty(name) ?? other;
 }
@@ -558,16 +587,6 @@ public class ReferenceQueue<T> {
 	public Reference<T> Poll() => all.TryDequeue(out Reference<T> r) ? r : null;
 }
 
-public class BigInteger(System.Numerics.BigInteger value) {
-	private readonly System.Numerics.BigInteger value = value;
-	public static readonly BigInteger ZERO = new(0);
-	public virtual BigInteger SetBit(int n) => new(value | System.Numerics.BigInteger.One << n);
-	public virtual bool TestBit(int n) => !(value >> n).IsEven;
-	public override bool Equals(object o) => o is BigInteger b && b.value == value;
-	public override int GetHashCode() => value.GetHashCode();
-	public override string ToString() => value.ToString();
-}
-
 /// <summary>Gives the numbers that Java gives for the same seed.</summary>
 public class Random(long seed) {
 	private long seed = (seed ^ 0x5DEECE66DL) & (1L << 48) - 1;
@@ -589,10 +608,6 @@ public class Random(long seed) {
 			into[i] = (byte)n;
 		}
 	}
-}
-public class SecureRandom : Random {
-	protected override int Next(int bits) => (int)(System.Security.Cryptography.RandomNumberGenerator.GetInt32(int.MaxValue) * 2L + System.Security.Cryptography.RandomNumberGenerator.GetInt32(2) >> 32 - bits);
-	public override void NextBytes(byte[] into) => System.Security.Cryptography.RandomNumberGenerator.Fill(into);
 }
 public sealed class UUID(long most, long least) {
 	public static UUID RandomUUID() {

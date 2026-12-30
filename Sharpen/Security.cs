@@ -48,7 +48,7 @@ public abstract class MessageDigest(string name) : MessageDigestSpi {
 public class DigestInputStream(InputStream @in, MessageDigest md) : FilterInputStream(@in) {
 	public virtual MessageDigest GetMessageDigest() => md;
 	public override int Read() { int b = @in.Read(); if (b >= 0) md.Update((byte)b); return b; }
-	public override int Read(byte[] b, int off, int len) { int n = @in.Read(b, off, len); if (n > 0) md.Update(b, off, n); return n; }
+	public override int ReadInto(byte[] b, int off, int len) { int n = @in.ReadInto(b, off, len); if (n > 0) md.Update(b, off, n); return n; }
 }
 public class DigestOutputStream(OutputStream @out, MessageDigest md) : FilterOutputStream(@out) {
 	private bool on = true;

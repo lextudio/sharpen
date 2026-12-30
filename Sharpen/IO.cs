@@ -5,7 +5,7 @@ using NetPath = System.IO.Path;
 
 namespace Sharpen;
 
-public class InterruptedIOException : System.IO.IOException { public InterruptedIOException() { } public InterruptedIOException(string message) : base(message) { } }
+public class InterruptedIOException : System.IO.IOException { public int bytesTransferred; public InterruptedIOException() { } public InterruptedIOException(string message) : base(message) { } }
 public class SocketTimeoutException(string message) : InterruptedIOException(message) { }
 public class InvalidObjectException(string message) : System.IO.IOException(message) { }
 public class StreamCorruptedException(string message) : System.IO.IOException(message) { }
@@ -15,13 +15,27 @@ public class UncheckedIOException : RuntimeException {
 	public UncheckedIOException(string message, System.IO.IOException cause) : base(message, cause) { }
 }
 /// <summary>Java writes only in classes that nothing uses here.</summary>
-public abstract class ObjectInputStream : InputStream { public abstract int ReadInt(); public abstract long ReadLong(); }
-public abstract class ObjectOutputStream : OutputStream { public abstract void WriteInt(int i); public abstract void WriteLong(long l); }
+public abstract class ObjectInputStream : InputStream { public abstract int ReadInt(); public abstract long ReadLong(); public virtual void DefaultReadObject() { } public virtual object ReadObject() => throw new System.NotSupportedException(); }
+public abstract class ObjectOutputStream : OutputStream { public abstract void WriteInt(int i); public abstract void WriteLong(long l); public virtual void DefaultWriteObject() { } public virtual void WriteObject(object o) => throw new System.NotSupportedException(); }
 
-public abstract class InputStream : Closeable {
+public abstract class InputStream : System.IO.Stream, Closeable {
+	/// <summary>The stream of Java that a stream of .NET is, or that reads from it.</summary>
+	public static InputStream From(System.IO.Stream s) => s as InputStream ?? (s == null ? null : new NetInputStream(s));
+	public override bool CanRead => true;
+	public override bool CanSeek => false;
+	public override bool CanWrite => false;
+	public override long Length => throw new System.NotSupportedException();
+	public override long Position { get => throw new System.NotSupportedException(); set => throw new System.NotSupportedException(); }
+	public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new System.NotSupportedException();
+	public override void SetLength(long value) => throw new System.NotSupportedException();
+	public sealed override void Write(byte[] buffer, int offset, int count) => throw new System.NotSupportedException();
+	public override void Flush() { }
+	/// <summary>0 at the end, where ReadInto says -1 as Java does.</summary>
+	public sealed override int Read(byte[] buffer, int offset, int count) => System.Math.Max(0, ReadInto(buffer, offset, count));
+	public sealed override int ReadByte() => Read();
 	public abstract int Read();
-	public virtual int Read(byte[] b) => Read(b, 0, b.Length);
-	public virtual int Read(byte[] b, int off, int len) {
+	public virtual int ReadInto(byte[] b) => ReadInto(b, 0, b.Length);
+	public virtual int ReadInto(byte[] b, int off, int len) {
 		if (len == 0) return 0;
 		int c = Read();
 		if (c < 0) return -1;
@@ -37,11 +51,11 @@ public abstract class InputStream : Closeable {
 	public virtual long Skip(long n) {
 		byte[] b = new byte[(int)System.Math.Clamp(n, 0, 8192)];
 		long left = n;
-		while (left > 0 && Read(b, 0, (int)System.Math.Min(b.Length, left)) is var r && r > 0) left -= r;
+		while (left > 0 && ReadInto(b, 0, (int)System.Math.Min(b.Length, left)) is var r && r > 0) left -= r;
 		return System.Math.Max(0, n) - System.Math.Max(0, left);
 	}
 	public virtual int Available() => 0;
-	public virtual void Close() { }
+	public override void Close() { }
 	public virtual void Mark(int limit) { }
 	public virtual void Reset() => throw new System.IO.IOException("mark/reset not supported");
 	public virtual bool MarkSupported() => false;
@@ -49,7 +63,7 @@ public abstract class InputStream : Closeable {
 	public virtual byte[] ReadNBytes(int len) {
 		System.IO.MemoryStream all = new();
 		byte[] b = new byte[System.Math.Min(len, 8192)];
-		while (len > 0 && Read(b, 0, System.Math.Min(b.Length, len)) is var r && r > 0) {
+		while (len > 0 && ReadInto(b, 0, System.Math.Min(b.Length, len)) is var r && r > 0) {
 			all.Write(b, 0, r);
 			len -= r;
 		}
@@ -57,27 +71,37 @@ public abstract class InputStream : Closeable {
 	}
 	public virtual int ReadNBytes(byte[] b, int off, int len) {
 		int n = 0;
-		while (n < len && Read(b, off + n, len - n) is var r && r > 0) n += r;
+		while (n < len && ReadInto(b, off + n, len - n) is var r && r > 0) n += r;
 		return n;
 	}
 	public virtual long TransferTo(OutputStream to) {
 		byte[] b = new byte[16384];
 		long all = 0;
-		for (int n; (n = Read(b, 0, b.Length)) > 0; all += n) to.Write(b, 0, n);
+		for (int n; (n = ReadInto(b, 0, b.Length)) > 0; all += n) to.Write(b, 0, n);
 		return all;
 	}
 	public static InputStream NullInputStream() => new ByteArrayInputStream(System.Array.Empty<byte>());
 }
 
-public abstract class OutputStream : Closeable {
+public abstract class OutputStream : System.IO.Stream, Closeable {
+	public static OutputStream From(System.IO.Stream s) => s as OutputStream ?? (s == null ? null : new NetOutputStream(s));
+	public override bool CanRead => false;
+	public override bool CanSeek => false;
+	public override bool CanWrite => true;
+	public override long Length => throw new System.NotSupportedException();
+	public override long Position { get => throw new System.NotSupportedException(); set => throw new System.NotSupportedException(); }
+	public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new System.NotSupportedException();
+	public override void SetLength(long value) => throw new System.NotSupportedException();
+	public sealed override int Read(byte[] buffer, int offset, int count) => throw new System.NotSupportedException();
+	public sealed override void WriteByte(byte value) => Write((int)value);
 	private sealed class Null : OutputStream { public override void Write(int b) { } public override void Write(byte[] b, int off, int len) { } }
 	public abstract void Write(int b);
 	public virtual void Write(byte[] b) => Write(b, 0, b.Length);
-	public virtual void Write(byte[] b, int off, int len) {
+	public override void Write(byte[] b, int off, int len) {
 		for (int i = 0; i < len; i++) Write(b[off + i]);
 	}
-	public virtual void Flush() { }
-	public virtual void Close() { }
+	public override void Flush() { }
+	public override void Close() { }
 	public static OutputStream NullOutputStream() => new Null();
 }
 
@@ -85,7 +109,7 @@ public abstract class OutputStream : Closeable {
 public class NetInputStream(System.IO.Stream of) : InputStream {
 	protected System.IO.Stream of = of;
 	public override int Read() => Guard.Try(of.ReadByte);
-	public override int Read(byte[] b, int off, int len) => len == 0 ? 0 : Guard.Try(() => of.Read(b, off, len)) is var n && n == 0 ? -1 : n;
+	public override int ReadInto(byte[] b, int off, int len) => len == 0 ? 0 : Guard.Try(() => of.Read(b, off, len)) is var n && n == 0 ? -1 : n;
 	public override void Close() => of.Dispose();
 }
 public class NetOutputStream(System.IO.Stream of) : OutputStream {
@@ -113,8 +137,8 @@ internal static class Guard {
 public class FilterInputStream(InputStream @in) : InputStream {
 	protected internal InputStream @in = @in;
 	public override int Read() => @in.Read();
-	public override int Read(byte[] b) => Read(b, 0, b.Length);
-	public override int Read(byte[] b, int off, int len) => @in.Read(b, off, len);
+	public override int ReadInto(byte[] b) => ReadInto(b, 0, b.Length);
+	public override int ReadInto(byte[] b, int off, int len) => @in.ReadInto(b, off, len);
 	public override long Skip(long n) => @in.Skip(n);
 	public override int Available() => @in.Available();
 	public override void Close() => @in.Close();
@@ -152,19 +176,19 @@ public class BufferedInputStream : FilterInputStream {
 			} else if (buf.Length >= limit) (mark, pos, count) = (-1, 0, 0);
 			else System.Array.Resize(ref buf, System.Math.Min(buf.Length * 2, System.Math.Max(limit, buf.Length + 1)));
 		}
-		int n = @in.Read(buf, pos, buf.Length - pos);
+		int n = @in.ReadInto(buf, pos, buf.Length - pos);
 		if (n <= 0) return false;
 		count = pos + n;
 		return true;
 	}
 	public override int Read() => pos < count || Fill() ? buf[pos++] : -1;
-	public override int Read(byte[] b, int off, int len) {
+	public override int ReadInto(byte[] b, int off, int len) {
 		if (len == 0) return 0;
 		int all = 0;
 		do {
 			if (pos >= count) {
 				if (len - all >= buf.Length && mark < 0) {
-					int direct = @in.Read(b, off + all, len - all);
+					int direct = @in.ReadInto(b, off + all, len - all);
 					if (direct <= 0) break;
 					all += direct;
 					continue;
@@ -220,11 +244,11 @@ public class BufferedOutputStream(OutputStream @out, int size) : FilterOutputStr
 	}
 }
 public class ByteArrayInputStream(byte[] buf, int off, int len) : InputStream {
-	private int pos = off, mark = off;
-	private readonly int count = System.Math.Min(off + len, buf.Length);
+	protected byte[] buf = buf;
+	protected int pos = off, mark = off, count = System.Math.Min(off + len, buf.Length);
 	public ByteArrayInputStream(byte[] buf) : this(buf, 0, buf.Length) { }
 	public override int Read() => pos < count ? buf[pos++] : -1;
-	public override int Read(byte[] b, int off, int len) {
+	public override int ReadInto(byte[] b, int off, int len) {
 		if (len == 0) return 0;
 		int n = System.Math.Min(len, count - pos);
 		if (n <= 0) return -1;
@@ -307,9 +331,9 @@ public class PipedInputStream : InputStream {
 	}
 	public override int Read() {
 		byte[] one = new byte[1];
-		return Read(one, 0, 1) < 0 ? -1 : one[0];
+		return ReadInto(one, 0, 1) < 0 ? -1 : one[0];
 	}
-	public override int Read(byte[] b, int off, int len) {
+	public override int ReadInto(byte[] b, int off, int len) {
 		if (len == 0) return 0;
 		lock (this) {
 			while (count == 0) {
@@ -368,6 +392,8 @@ public abstract class Reader : Closeable {
 	public virtual void Close() { }
 }
 public class InputStreamReader(InputStream @in, Charset cs) : Reader {
+	public InputStreamReader(InputStream i, string cs) : this(i, Charset.ForName(cs)) { }
+	public InputStreamReader(InputStream i) : this(i, StandardCharsets.UTF_8) { }
 	private readonly System.Text.Decoder decoder = cs.encoding.GetDecoder();
 	private readonly byte[] bytes = new byte[8192];
 	private readonly char[] chars = new char[cs.encoding.GetMaxCharCount(8192)];
@@ -375,7 +401,7 @@ public class InputStreamReader(InputStream @in, Charset cs) : Reader {
 	public override int Read(char[] b, int off, int len) {
 		if (len == 0) return 0;
 		while (pos == count) {
-			int n = @in.Read(bytes, 0, bytes.Length);
+			int n = @in.ReadInto(bytes, 0, bytes.Length);
 			(pos, count) = (0, decoder.GetChars(bytes, 0, System.Math.Max(0, n), chars, 0, n < 0));
 			if (n < 0 && count == 0) return -1;
 		}
@@ -458,6 +484,7 @@ public abstract class Writer : Closeable {
 	public virtual Writer Append(CharSequence s) { Write(s.ToString()); return this; }
 }
 public class OutputStreamWriter(OutputStream @out, Charset cs) : Writer {
+	public OutputStreamWriter(OutputStream o, string cs) : this(o, Charset.ForName(cs)) { }
 	private readonly System.Text.Encoder encoder = cs.encoding.GetEncoder();
 	private void Send(char[] b, int off, int len, bool end) {
 		byte[] bytes = new byte[encoder.GetByteCount(b, off, len, end)];
@@ -516,7 +543,7 @@ public class FileInputStream : InputStream {
 	public FileInputStream(string name) : this(new File(name)) { }
 	public FileInputStream(File f) => of = File.Open(f, System.IO.FileMode.Open, System.IO.FileAccess.Read);
 	public override int Read() => of.ReadByte();
-	public override int Read(byte[] b, int off, int len) => len == 0 ? 0 : Guard.Try(() => of.Read(b, off, len)) is var n && n == 0 ? -1 : n;
+	public override int ReadInto(byte[] b, int off, int len) => len == 0 ? 0 : Guard.Try(() => of.Read(b, off, len)) is var n && n == 0 ? -1 : n;
 	public override long Skip(long n) {
 		of.Seek(n, System.IO.SeekOrigin.Current);
 		return n;

@@ -5,6 +5,12 @@ namespace Sharpen;
 // Small stand-ins for the three libraries that JGit uses.
 
 public interface Logger {
+	static Logger GetLogger(string name) => LoggerFactory.GetLogger(name);
+	bool IsLoggable(Level level) => IsInfoEnabled();
+	void Log(Level level, string text) => Info(text);
+	void Log(Level level, string text, System.Exception e) => Warn(text, e);
+	void Fine(string text) => Debug(text);
+	void Warning(string text) => Warn(text);
 	bool IsDebugEnabled(); bool IsInfoEnabled(); bool IsWarnEnabled(); bool IsErrorEnabled(); bool IsTraceEnabled();
 	void Trace(string text, params object[] all); void Debug(string text, params object[] all); void Info(string text, params object[] all); void Warn(string text, params object[] all); void Error(string text, params object[] all);
 	void Debug(string text, System.Exception e) => Debug(text, new object[] { e });

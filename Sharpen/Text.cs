@@ -5,6 +5,9 @@ using Regex = System.Text.RegularExpressions;
 namespace Sharpen;
 
 public sealed class Locale(string language, string country, string variant) {
+	public Locale(string l, string c) : this(l, c, "") { }
+	public string GetLanguage() => language;
+	public static Locale[] GetAvailableLocales() => [US];
 	public static readonly Locale ROOT = new("", "", ""), US = new("en", "US", ""), ENGLISH = new("en", "", "");
 	private static Locale given;
 	public static Locale GetDefault() => given ?? (CultureInfo.CurrentCulture.Name.Split('-') is var p && p.Length > 1 ? new(p[0], p[^1], "") : new(p[0], "", ""));

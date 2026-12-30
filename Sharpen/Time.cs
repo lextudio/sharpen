@@ -268,6 +268,11 @@ internal static class DatePattern {
 						r.offset = 0;
 						break;
 					}
+					if (letter == 'z' && (string.CompareOrdinal(s, pos, "GMT", 0, 3) == 0 || string.CompareOrdinal(s, pos, "UTC", 0, 3) == 0)) {
+						pos += 3;
+						r.offset = 0;
+						if (pos >= s.Length || s[pos] is not ('+' or '-')) break;
+					}
 					if (pos >= s.Length || s[pos] is not ('+' or '-')) return null;
 					int sign = s[pos++] == '-' ? -1 : 1, hours = Digits(2, 2);
 					if (pos < s.Length && s[pos] == ':') pos++;
@@ -309,6 +314,8 @@ public sealed class DateTimeFormatter(string pattern, CultureInfo culture, ZoneI
 }
 
 public class Date(long millis) : Comparable<Date> {
+	public virtual bool Before(Date o) => millis < o.GetTime();
+	public virtual bool After(Date o) => millis > o.GetTime();
 	public Date() : this(JavaSystem.CurrentTimeMillis()) { }
 	public static Date From(Instant i) => new(i.ToEpochMilli());
 	public virtual Instant ToInstant() => Instant.OfEpochMilli(millis);
@@ -319,6 +326,8 @@ public class Date(long millis) : Comparable<Date> {
 	public override string ToString() => ToInstant().ToString();
 }
 public class TimeZone(ZoneId zone) {
+	public virtual bool UseDaylightTime() => false;
+	public virtual bool InDaylightTime(Date d) => false;
 	public static TimeZone GetDefault() => new(ZoneId.SystemDefault());
 	public static TimeZone GetTimeZone(ZoneId z) => new(z);
 	public static TimeZone GetTimeZone(string id) {
@@ -336,6 +345,10 @@ public class TimeZone(ZoneId zone) {
 	public override int GetHashCode() => zone.GetHashCode();
 }
 public class Calendar(TimeZone zone) {
+	public const int JANUARY = 0;
+	public static Calendar GetInstance(TimeZone zone) => new(zone);
+	public virtual void Clear() => time = new(1970, 1, 1);
+	public virtual void Set(int year, int month, int day) => time = new(year, month + 1, day);
 	public const int YEAR = 1, MONTH = 2, WEEK_OF_YEAR = 3, DATE = 5, HOUR_OF_DAY = 11, MINUTE = 12, SECOND = 13, MILLISECOND = 14;
 	private System.DateTime time = System.DateTime.Now;
 	public static Calendar GetInstance() => new(TimeZone.GetDefault());

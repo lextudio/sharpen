@@ -181,7 +181,7 @@ public sealed class HostnameVerifierLambda(System.Func<string, SSLSession, bool>
 public class SSLContext {
 	private TrustManager[] trust;
 	public static SSLContext GetInstance(string name) => new();
-	public virtual void Init(KeyManager[] keys, TrustManager[] trust, SecureRandom random) => this.trust = trust;
+	public virtual void Init(KeyManager[] keys, TrustManager[] trust, Org.BouncyCastle.Security.SecureRandom random) => this.trust = trust;
 	public virtual SSLSocketFactory GetSocketFactory() => new NetSocketFactory(trust);
 }
 /// <summary>Carries who is trusted; the connection itself is made by .NET.</summary>
@@ -231,7 +231,7 @@ public class HttpURLConnection(URL url, Proxy proxy) : URLConnection(url) {
 	private sealed class Body(PipedInputStream from) : HttpContent {
 		protected override async System.Threading.Tasks.Task SerializeToStreamAsync(System.IO.Stream to, System.Net.TransportContext c) {
 			byte[] b = new byte[65536];
-			for (int n; (n = await System.Threading.Tasks.Task.Run(() => from.Read(b, 0, b.Length))) > 0; ) {
+			for (int n; (n = await System.Threading.Tasks.Task.Run(() => from.ReadInto(b, 0, b.Length))) > 0; ) {
 				await to.WriteAsync(new System.ReadOnlyMemory<byte>(b, 0, n));
 				await to.FlushAsync();
 			}

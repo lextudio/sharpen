@@ -184,7 +184,15 @@ public static class List {
 	public static List<E> Of<E>(params E[] all) => Collections.UnmodifiableList<E, E>(new ArrayList<E>((E[])all.Clone()));
 }
 
-public abstract class AbstractList<E> : AbstractCollection<E>, List<E> {
+/** A list where the type of the elements is not known. */
+public interface RawList { int RawSize { get; } object RawGet(int index); void RawSet(int index, object e); void RawInsert(int index, object e); void RawRemoveAt(int index); }
+
+public abstract class AbstractList<E> : AbstractCollection<E>, List<E>, RawList {
+	int RawList.RawSize => Size();
+	object RawList.RawGet(int index) => Get(index);
+	void RawList.RawSet(int index, object e) => Set(index, (E)e);
+	void RawList.RawInsert(int index, object e) => Add(index, (E)e);
+	void RawList.RawRemoveAt(int index) => Remove(index);
 	protected internal int modCount;
 
 	public abstract E Get(int index);

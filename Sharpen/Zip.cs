@@ -423,15 +423,15 @@ public class InflaterInputStream(InputStream @in, Inflater inf, int size) : Filt
 	public InflaterInputStream(InputStream @in) : this(@in, new Inflater()) { }
 	public InflaterInputStream(InputStream @in, Inflater inf) : this(@in, inf, 512) { }
 	protected internal virtual void Fill() {
-		len = @in.Read(buf, 0, buf.Length);
+		len = @in.ReadInto(buf, 0, buf.Length);
 		if (len <= 0) throw new System.IO.EndOfStreamException("Unexpected end of ZLIB input stream");
 		inf.SetInput(buf, 0, len);
 	}
 	public override int Read() {
 		byte[] one = new byte[1];
-		return Read(one, 0, 1) < 1 ? -1 : one[0];
+		return ReadInto(one, 0, 1) < 1 ? -1 : one[0];
 	}
-	public override int Read(byte[] b, int off, int len) {
+	public override int ReadInto(byte[] b, int off, int len) {
 		if (len == 0) return 0;
 		if (eof) return -1;
 		try {
@@ -451,7 +451,7 @@ public class InflaterInputStream(InputStream @in, Inflater inf, int size) : Filt
 	public override long Skip(long n) {
 		byte[] b = new byte[512];
 		long all = 0;
-		while (all < n && Read(b, 0, (int)System.Math.Min(b.Length, n - all)) is var r && r > 0) all += r;
+		while (all < n && ReadInto(b, 0, (int)System.Math.Min(b.Length, n - all)) is var r && r > 0) all += r;
 		return all;
 	}
 	public override int Available() => eof ? 0 : 1;
@@ -464,7 +464,7 @@ internal sealed class AsNet(InputStream @in, OutputStream @out) : System.IO.Stre
 	public override bool CanSeek => false;
 	public override long Length => throw new System.NotSupportedException();
 	public override long Position { get => throw new System.NotSupportedException(); set => throw new System.NotSupportedException(); }
-	public override int Read(byte[] b, int off, int len) => System.Math.Max(0, @in.Read(b, off, len));
+	public override int Read(byte[] b, int off, int len) => System.Math.Max(0, @in.ReadInto(b, off, len));
 	public override void Write(byte[] b, int off, int len) => @out.Write(b, off, len);
 	public override void Flush() => @out?.Flush();
 	public override long Seek(long n, System.IO.SeekOrigin from) => throw new System.NotSupportedException();
