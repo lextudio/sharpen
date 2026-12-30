@@ -199,6 +199,7 @@ public final class Translator {
 		}
 		for (ITypeBinding type : types) {
 			int own = type.isAnonymous() || type.isLocal() ? INTERNAL : Math.max(INTERNAL, visibility(type.getModifiers(), isInInterface(type)));
+			if (!type.isAnonymous() && !type.isLocal() && PUBLISHED.containsKey("V" + path(type.getTypeDeclaration()))) own = PUBLIC;
 			typeVisibility.put(type.getKey(), own == PROTECTED && type.getDeclaringClass() != null && isGeneric(type.getDeclaringClass()) ? PUBLIC : own);
 		}
 		for (IMethodBinding method : methods) {
@@ -212,6 +213,7 @@ public final class Translator {
 		for (IMethodBinding method : methods) {
 			int own = visibility(method.getModifiers(), method.getDeclaringClass().isInterface());
 			if (own == PRIVATE && (Arrays.stream(method.getDeclaringClass().getDeclaredTypes()).anyMatch(Translator::isMoved) || method.getDeclaringClass().isNested() || isGeneric(method.getDeclaringClass()))) own = INTERNAL;
+			if (own == INTERNAL && !Modifier.isPrivate(method.getModifiers()) && !method.getDeclaringClass().isAnonymous() && !method.getDeclaringClass().isLocal() && PUBLISHED.containsKey("V" + path(method.getDeclaringClass().getTypeDeclaration()) + "#" + (method.isConstructor() ? ".ctor" : pascal(method.getName())) + "/" + method.getParameterTypes().length)) own = PUBLIC;
 			if (own == INTERNAL && !method.isConstructor() && !Modifier.isPrivate(method.getModifiers()) || PUBLISHED.containsKey("I" + path(method.getDeclaringClass().getTypeDeclaration()) + "#" + method.getName())) near.add(root(method));
 			visibility.merge(root(method), own, Math::max);
 		}
@@ -238,13 +240,18 @@ public final class Translator {
 			if (property == null) continue;
 			ITypeBinding type = method.getDeclaringClass();
 			boolean taken = !groupOfLibrary(method) || simple(type).equals(property) || method.getReturnType().isTypeVariable() && type.isInterface();
+			List<IVariableBinding> covered = new ArrayList<>();
 			for (ITypeBinding one : Stream.concat(Stream.of(type), allBases(type).stream()).toList()) {
 				if (!one.getTypeDeclaration().isFromSource()) continue;
 				for (ITypeBinding nested : one.getDeclaredTypes()) taken |= simple(nested).equals(property);
-				for (IVariableBinding field : one.getDeclaredFields()) taken |= fieldName(field).equals(property);
+				for (IVariableBinding field : one.getDeclaredFields()) {
+					if (!fieldName(field).equals(property)) continue;
+					// A field that nobody outside sees gives its name to the property
+					if (Modifier.isPublic(field.getModifiers()) || Modifier.isProtected(field.getModifiers())) taken = true; else covered.add(field);
+				}
 				for (IMethodBinding other : one.getDeclaredMethods()) taken |= !other.isConstructor() && !root(other).equals(root(method)) && (properties.containsKey(root(other)) ? property.equals(properties.get(root(other))) : methodName(other).equals(property));
 			}
-			if (taken) dropped.add(root(method));
+			if (taken) dropped.add(root(method)); else for (IVariableBinding field : covered) FIELDS.put(field.getVariableDeclaration().getKey(), property + "_");
 		}
 		properties.keySet().removeAll(dropped);
 		list(types);
@@ -397,7 +404,11 @@ public final class Translator {
 		return true;
 	}
 
+	/** Fields that have another name because a property has theirs. */
+	private static final Map<String, String> FIELDS = new HashMap<>();
+
 	private static String fieldName(IVariableBinding field) {
+		if (FIELDS.containsKey(field.getVariableDeclaration().getKey())) return FIELDS.get(field.getVariableDeclaration().getKey());
 		ITypeBinding type = field.getDeclaringClass();
 		String known = type == null || type.isAnonymous() || type.isLocal() || PUBLISHED.isEmpty() || type.getPackage() == null ? null : PUBLISHED.get("M" + path(type.getTypeDeclaration()) + "#" + field.getName());
 		return known != null ? known : field.getName();
