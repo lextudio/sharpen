@@ -16,10 +16,11 @@ public static class LoggerFactory {
 	public static System.Action<string, string, string, System.Exception> Write;
 	private sealed class Log(string name) : Logger {
 		private void To(string level, string text, object[] all) {
-			if (Write == null) return;
+			var write = Write; // Once: another thread may take it away.
+			if (write == null) return;
 			int next = 0;
 			string full = System.Text.RegularExpressions.Regex.Replace(text ?? "null", @"\{\}", _ => next < all.Length ? Strings.Of(all[next++]) : "{}");
-			Write(level, name, full, next < all.Length ? all[^1] as System.Exception : null);
+			write(level, name, full, next < all.Length ? all[^1] as System.Exception : null);
 		}
 		public bool IsTraceEnabled() => false;
 		public bool IsDebugEnabled() => Write != null;

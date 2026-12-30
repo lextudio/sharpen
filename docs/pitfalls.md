@@ -42,6 +42,16 @@ the .NET method of the same name does.
 A program or test that sets a factory, an authenticator or a selector for the whole process has to put the old one back. A command that did not do
 so made a later, unrelated request store empty files.
 
+### A name that Java takes is unknown
+
+`MessageDigest.getInstance("SHA512")` works in Java as `"SHA-512"` does. The support library knew one spelling, and every SSH signature failed. Where
+a method looks something up by name, take all the names that Java's documentation and its providers take.
+
+### A converted feature that no test runs may not work at all
+
+It compiles, and the rest of the library passes its tests. Signing with SSH keys failed for every key until a test called it. Let each feature run
+against the real program once before you publish it.
+
 ### `ServiceLoader` finds nothing
 
 There is no lookup by name or by reflection, so that programs can be trimmed and compiled ahead (iOS). Whatever the Java library finds that way has

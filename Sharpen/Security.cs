@@ -32,9 +32,9 @@ public abstract class MessageDigest(string name) : MessageDigestSpi {
 	}
 	public static MessageDigest GetInstance(string name) => new Net(name, IncrementalHash.CreateHash(name.ToUpperInvariant() switch {
 		"SHA-1" or "SHA1" or "SHA" => HashAlgorithmName.SHA1,
-		"SHA-256" => HashAlgorithmName.SHA256,
-		"SHA-384" => HashAlgorithmName.SHA384,
-		"SHA-512" => HashAlgorithmName.SHA512,
+		"SHA-256" or "SHA256" => HashAlgorithmName.SHA256, // Java takes the names without a hyphen, too.
+		"SHA-384" or "SHA384" => HashAlgorithmName.SHA384,
+		"SHA-512" or "SHA512" => HashAlgorithmName.SHA512,
 		"MD5" => HashAlgorithmName.MD5,
 		_ => throw new NoSuchAlgorithmException(name + " MessageDigest not available")
 	}));
