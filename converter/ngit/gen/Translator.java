@@ -1392,7 +1392,11 @@ public final class Translator {
 				case QualifiedName n -> {
 					IBinding binding = n.resolveBinding();
 					if (binding instanceof ITypeBinding type) yield plain(type);
-					yield field((IVariableBinding) binding, n.getQualifier().resolveBinding() instanceof ITypeBinding ? null : expression(n.getQualifier()));
+					IVariableBinding field = (IVariableBinding) binding;
+					if (!(n.getQualifier().resolveBinding() instanceof ITypeBinding)) yield field(field, expression(n.getQualifier()));
+					// "Type.name" is not "name" where a variable has the same name.
+					String name = identifier(field.getName());
+					yield locals.containsValue(name) ? plain(field.getDeclaringClass()) + "." + name : field(field, null);
 				}
 				case FieldAccess n -> field(n.resolveFieldBinding(), n.getExpression() instanceof ThisExpression t && t.getQualifier() == null ? "this" : atom(n.getExpression()));
 				case SuperFieldAccess n -> field(n.resolveFieldBinding(), "base");

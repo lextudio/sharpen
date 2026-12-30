@@ -51,6 +51,7 @@ public class ByteBuffer : Buffer, Comparable<ByteBuffer> {
 	public ByteBuffer Put(byte[] b) => Put(b, 0, b.Length);
 	public ByteBuffer Put(byte[] b, int off, int len) { System.Array.Copy(b, off, all, offset + Advance(len), len); return this; }
 	public ByteBuffer PutInt(int i) { System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(new System.Span<byte>(all, offset + Advance(4), 4), i); return this; }
+	public ByteBuffer PutLong(long l) { System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(new System.Span<byte>(all, offset + Advance(8), 8), l); return this; }
 	public int CompareTo(ByteBuffer o) => System.MemoryExtensions.SequenceCompareTo<byte>(Left, o.Left);
 	public override bool Equals(object o) => o is ByteBuffer b && System.MemoryExtensions.SequenceEqual<byte>(Left, b.Left);
 	public override int GetHashCode() {
@@ -458,6 +459,7 @@ public static class Files {
 	}
 	private static void Do(Path p, System.Action<string> body) => Try(p, s => { body(s); return 0; });
 	public static Path CreateTempDirectory(string prefix) => new File(System.IO.Directory.CreateTempSubdirectory(prefix).FullName).ToPath();
+	public static Path CreateTempFile(Path folder, string prefix, string suffix) => File.CreateTempFile(prefix, suffix, folder.ToFile()).ToPath();
 	private static System.IO.FileSystemInfo Need(string s) => File.Info(s) ?? throw new NoSuchFileException(s);
 	internal static string Real(string full, bool must) {
 		string root = NetPath.GetPathRoot(full), at = root;
@@ -574,6 +576,10 @@ public static class Files {
 		if (!o.Contains(StandardCopyOption.REPLACE_EXISTING) && Exists(to, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(to.ToString());
 		using OutputStream @out = NewOutputStream(to);
 		return from.TransferTo(@out);
+	}
+	public static long Copy(Path from, OutputStream to) {
+		using InputStream @in = NewInputStream(from);
+		return @in.TransferTo(to);
 	}
 	public static InputStream NewInputStream(Path p, params OpenOption[] o) => new NetInputStream(Try(p, s => new System.IO.FileStream(s, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)));
 	public static OutputStream NewOutputStream(Path p, params OpenOption[] o) => new NetOutputStream(Open(p, o.Length == 0 ? new OpenOption[] { StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING } : o));

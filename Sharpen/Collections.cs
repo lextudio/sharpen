@@ -38,6 +38,12 @@ public static class IterableExtensions {
 	public static void ForEach<E>(this Iterable<E> all, Consumer<E> action) {
 		for (Iterator<E> i = all.Iterator(); i.HasNext(); ) action.Accept(i.Next());
 	}
+	public static void ForEach<K, V>(this Map<K, V> all, BiConsumer<K, V> action) {
+		for (Iterator<Map.Entry<K, V>> i = all.EntrySet().Iterator(); i.HasNext(); ) {
+			Map.Entry<K, V> one = i.Next();
+			action.Accept(one.GetKey(), one.GetValue());
+		}
+	}
 }
 
 internal sealed class IteratorEnumerator<E>(Iterator<E> iterator) : Net.IEnumerator<E> {

@@ -149,6 +149,7 @@ public sealed class LocalDateTime(System.DateTime time) : Temporal {
 		Parsed p when p.hasTime || !must => p.time,
 		_ => throw new DateTimeException("Unable to obtain LocalDateTime from TemporalAccessor: " + t)
 	};
+	public static LocalDateTime Parse(CharSequence s, DateTimeFormatter f) => From(f.Parse(s));
 	public static LocalDateTime From(TemporalAccessor t) => new(TimeOf(t, true));
 	public static LocalDateTime OfInstant(Instant i, ZoneId z) => new(i.ToNet().AddSeconds(z.OffsetAt(i.ToNet())));
 	public ZonedDateTime AtZone(ZoneId z) => new(time, z);

@@ -280,6 +280,7 @@ public static class Integer {
 }
 public static class Long {
 	public const long MAX_VALUE = long.MaxValue, MIN_VALUE = long.MinValue;
+	public static int HashCode(long l) => (int)(l ^ l >>> 32);
 	internal static long Parse(string s, int radix, bool sign) {
 		System.Numerics.BigInteger value = 0;
 		int i = s is { Length: > 1 } && (s[0] == '-' && sign || s[0] == '+') ? 1 : 0;

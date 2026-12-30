@@ -15,8 +15,8 @@ public class UncheckedIOException : RuntimeException {
 	public UncheckedIOException(string message, System.IO.IOException cause) : base(message, cause) { }
 }
 /// <summary>Java writes only in classes that nothing uses here.</summary>
-public abstract class ObjectInputStream : InputStream { public abstract int ReadInt(); }
-public abstract class ObjectOutputStream : OutputStream { public abstract void WriteInt(int i); }
+public abstract class ObjectInputStream : InputStream { public abstract int ReadInt(); public abstract long ReadLong(); }
+public abstract class ObjectOutputStream : OutputStream { public abstract void WriteInt(int i); public abstract void WriteLong(long l); }
 
 public abstract class InputStream : Closeable {
 	public abstract int Read();
