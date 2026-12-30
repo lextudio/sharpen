@@ -241,6 +241,12 @@ public sealed class StringBuilder : CharSequence {
 	public override string ToString() => all.ToString();
 }
 
+public sealed class StringJoiner(CharSequence between) {
+	private readonly System.Collections.Generic.List<string> all = new();
+	public StringJoiner Add(CharSequence s) { all.Add(s.ToString()); return this; }
+	public override string ToString() => string.Join(between.ToString(), all);
+}
+
 public static class Integer {
 	public const int MAX_VALUE = int.MaxValue, MIN_VALUE = int.MinValue, SIZE = 32;
 	public static int IntValue(this int? i) => i.Value;
@@ -248,6 +254,8 @@ public static class Integer {
 	public static int CompareTo(this int? a, int? b) => a.Value.CompareTo(b.Value);
 	public static int BitCount(int i) => System.Numerics.BitOperations.PopCount((uint)i);
 	public static int Compare(int a, int b) => a.CompareTo(b);
+	public static int Max(int a, int b) => System.Math.Max(a, b);
+	public static int Min(int a, int b) => System.Math.Min(a, b);
 	public static int HighestOneBit(int i) => i == 0 ? 0 : (int)(0x80000000u >> NumberOfLeadingZeros(i));
 	public static int LowestOneBit(int i) => i & -i;
 	public static int NumberOfLeadingZeros(int i) => System.Numerics.BitOperations.LeadingZeroCount((uint)i);
@@ -310,6 +318,7 @@ public static class Float { public static float? ValueOf(float f) => f; }
 public static class Double {
 	public const double NaN = double.NaN;
 	public static bool IsNaN(double d) => double.IsNaN(d);
+	public static double ParseDouble(string s) => double.TryParse(s.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : throw new NumberFormatException("For input string: \"" + s + "\"");
 	public static double? ValueOf(double d) => d;
 	public static long LongValue(this double? d) => (long)d.Value;
 	public static double DoubleValue(this double? d) => d.Value;
@@ -397,6 +406,7 @@ public static class JavaSystem {
 		"line.separator" => System.Environment.NewLine,
 		_ => null
 	};
+	public static string LineSeparator() => System.Environment.NewLine;
 	public static string GetProperty(string name, string other) => GetProperty(name) ?? other;
 }
 

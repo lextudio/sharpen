@@ -27,7 +27,11 @@ public abstract class InputStream : Closeable {
 		if (c < 0) return -1;
 		b[off] = (byte)c;
 		int n = 1;
-		while (n < len && (c = Read()) >= 0) b[off + n++] = (byte)c;
+		try {
+			while (n < len && (c = Read()) >= 0) b[off + n++] = (byte)c;
+		} catch (System.IO.IOException) {
+			// As in Java: what was read counts, and the next call fails again.
+		}
 		return n;
 	}
 	public virtual long Skip(long n) {

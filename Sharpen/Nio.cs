@@ -325,11 +325,11 @@ public interface PosixFileAttributes : BasicFileAttributes { Set<PosixFilePermis
 public interface BasicFileAttributeView : FileAttributeView { BasicFileAttributes ReadAttributes(); }
 public interface PosixFileAttributeView : BasicFileAttributeView { new PosixFileAttributes ReadAttributes(); }
 /// <summary>Read once. There is no key of the file: JGit compares the time and the size then.</summary>
-internal sealed class Attributes : PosixFileAttributes {
+internal sealed class ReadOnce : PosixFileAttributes {
 	private readonly System.IO.FileSystemInfo info;
 	private readonly bool link, directory;
 	private readonly long size;
-	internal Attributes(string path, bool follow) {
+	internal ReadOnce(string path, bool follow) {
 		info = File.Info(path) ?? throw new NoSuchFileException(path);
 		if (follow && info.LinkTarget != null) info = Guard.Try(() => info.ResolveLinkTarget(true)) is { Exists: true } target ? target : throw new NoSuchFileException(path);
 		link = info.LinkTarget != null;
@@ -363,7 +363,7 @@ internal sealed class Attributes : PosixFileAttributes {
 	public Set<PosixFilePermission> Permissions() => Files.Permissions(info.UnixFileMode);
 }
 internal sealed class AttributeView(Path p, bool follow) : PosixFileAttributeView {
-	public PosixFileAttributes ReadAttributes() => new Attributes(p.ToString(), follow);
+	public PosixFileAttributes ReadAttributes() => new ReadOnce(p.ToString(), follow);
 	BasicFileAttributes BasicFileAttributeView.ReadAttributes() => ReadAttributes();
 }
 public class FileSystemProvider {
@@ -395,7 +395,7 @@ public class Path : Comparable<Path>, Iterable<Path> {
 	internal Path(string path) => this.path = path.Contains('\0') ? throw new InvalidPathException(path, "Nul character not allowed") : new File(path).GetPath();
 	private string Root => NetPath.GetPathRoot(path) ?? "";
 	private string[] Names => path[Root.Length..].Split(NetPath.DirectorySeparatorChar, System.StringSplitOptions.RemoveEmptyEntries);
-	private static Path Of(string s) => new(s);
+	public static Path Of(string s) => new(s);
 	public virtual FileSystem GetFileSystem() => system;
 	public virtual bool IsAbsolute() => NetPath.IsPathFullyQualified(path);
 	public virtual Path GetFileName() => Names is { Length: > 0 } n ? Of(n[^1]) : path.Length == 0 ? this : null;
@@ -457,6 +457,7 @@ public static class Files {
 		}
 	}
 	private static void Do(Path p, System.Action<string> body) => Try(p, s => { body(s); return 0; });
+	public static Path CreateTempDirectory(string prefix) => new File(System.IO.Directory.CreateTempSubdirectory(prefix).FullName).ToPath();
 	private static System.IO.FileSystemInfo Need(string s) => File.Info(s) ?? throw new NoSuchFileException(s);
 	internal static string Real(string full, bool must) {
 		string root = NetPath.GetPathRoot(full), at = root;
@@ -502,7 +503,7 @@ public static class Files {
 	public static long Size(Path p) => ReadAttributes<BasicFileAttributes>(p, typeof(BasicFileAttributes)).Size();
 	public static FileTime GetLastModifiedTime(Path p, params LinkOption[] o) => ReadAttributes<BasicFileAttributes>(p, typeof(BasicFileAttributes), o).LastModifiedTime();
 	public static Path SetLastModifiedTime(Path p, FileTime t) { Do(p, s => Need(s).LastWriteTimeUtc = t.ToInstant().ToNet()); return p; }
-	public static A ReadAttributes<A>(Path p, System.Type type, params LinkOption[] o) => type == typeof(PosixFileAttributes) && windows ? throw new System.NotSupportedException() : Try(p, s => (A)(object)new Attributes(s, o.Length == 0));
+	public static A ReadAttributes<A>(Path p, System.Type type, params LinkOption[] o) => type == typeof(PosixFileAttributes) && windows ? throw new System.NotSupportedException() : Try(p, s => (A)(object)new ReadOnce(s, o.Length == 0));
 	public static object GetAttribute(Path p, string name, params LinkOption[] o) => name switch {
 		"lastModifiedTime" => GetLastModifiedTime(p, o),
 		"posix:permissions" => GetPosixFilePermissions(p, o),
@@ -595,9 +596,9 @@ public static class Files {
 	public static Path WalkFileTree(Path p, FileVisitor<Path> v) => WalkFileTree(p, null, int.MaxValue, v);
 	public static Path WalkFileTree(Path p, Set<FileVisitOption> o, int depth, FileVisitor<Path> v) {
 		FileVisitResult Visit(Path at, int left) {
-			Attributes a;
+			ReadOnce a;
 			try {
-				a = new Attributes(at.ToString(), false);
+				a = new ReadOnce(at.ToString(), false);
 			} catch (System.IO.IOException e) {
 				return v.VisitFileFailed(at, e);
 			}

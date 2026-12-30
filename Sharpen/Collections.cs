@@ -174,6 +174,7 @@ public interface List<E> : Collection<E> {
 }
 
 public static class List {
+	public static List<E> CopyOf<E>(Collection<E> c) => Of(c.ToArray(System.Array.Empty<E>()));
 	public static List<E> Of<E>(params E[] all) => Collections.UnmodifiableList<E, E>(new ArrayList<E>((E[])all.Clone()));
 }
 
@@ -649,10 +650,11 @@ public static class EnumSet {
 	public static EnumSet<E> NoneOf<E>(System.Type type) => new(null);
 	public static EnumSet<E> AllOf<E>(System.Type type) => Of(Enum.All(type).Cast<E>().ToArray());
 	public static EnumSet<E> CopyOf<E>(Iterable<E> c) => new(c);
+	public static EnumSet<E> Of<E>(E first, E[] rest) => Of(rest.Prepend(first).ToArray());
 	public static EnumSet<E> Of<E>(params E[] all) => new(new ArrayList<E>(all));
 }
 
-public class BitSet(int bits) {
+public class BitSet(int bits = 64) {
 	private ulong[] words = new ulong[(bits + 63) >> 6];
 	public virtual bool Get(int i) => i >> 6 < words.Length && (words[i >> 6] >> (i & 63) & 1) != 0;
 	public virtual void Set(int i) {
@@ -669,10 +671,12 @@ public static class Collectors {
 	public static Collector<T, object, Set<T>> ToUnmodifiableSet<T>() => Make<T, HashSet<T>, Set<T>>(() => new(), (a, t) => a.Add(t), a => Collections.UnmodifiableSet<T>(a));
 	public static Collector<T, object, C> ToCollection<T, C>(Supplier<C> supply) where C : Collection<T> => Make<T, C, C>(supply.Get, (a, t) => a.Add(t), a => a);
 	public static Collector<object, object, string> Joining(CharSequence between) => Make<object, Net.List<string>, string>(() => new(), (a, t) => a.Add(t.ToString()), a => string.Join(between.ToString(), a));
+	public static Collector<object, object, string> Joining(CharSequence between, CharSequence before, CharSequence after) => Make<object, Net.List<string>, string>(() => new(), (a, t) => a.Add(t.ToString()), a => before + string.Join(between.ToString(), a) + after);
 	public static Collector<T, object, Map<K, U>> ToMap<T, K, U>(Function<T, K> key, Function<T, U> value) =>
 		Make<T, HashMap<K, U>, Map<K, U>>(() => new(), (a, t) => { if (a.PutIfAbsent(key.Apply(t), value.Apply(t)) != null) throw new System.InvalidOperationException("Duplicate key " + key.Apply(t)); }, a => a);
 	public static Collector<T, object, Map<K, U>> ToMap<T, K, U>(Function<T, K> key, Function<T, U> value, BinaryOperator<U> merge) =>
 		Make<T, HashMap<K, U>, Map<K, U>>(() => new(), (a, t) => { K k = key.Apply(t); U old = a.Get(k), v = value.Apply(t); a.Put(k, old == null ? v : merge.Apply(old, v)); }, a => a);
+	public static Collector<T, object, Map<K, U>> ToUnmodifiableMap<T, K, U>(Function<T, K> key, Function<T, U> value) => CollectingAndThen(ToMap(key, value), new FunctionLambda<Map<K, U>, Map<K, U>>(Collections.UnmodifiableMap<K, U>));
 	public static Collector<T, object, Map<K, List<T>>> GroupingBy<T, K>(Function<T, K> key) =>
 		Make<T, HashMap<K, List<T>>, Map<K, List<T>>>(() => new(), (a, t) => a.ComputeIfAbsent(key.Apply(t), new FunctionLambda<K, List<T>>(_ => new ArrayList<T>())).Add(t), a => a);
 	public static Collector<T, A, RR> CollectingAndThen<T, A, R, RR>(Collector<T, A, R> c, Function<R, RR> then) => new CollectorOf<T, A, RR>(c.Start, c.Add, a => then.Apply(c.Finish(a)));

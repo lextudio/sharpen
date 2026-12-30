@@ -1,10 +1,12 @@
 using System.Linq;
 using System.Net.Http;
 using System.Net.Sockets;
+using Net = System.Collections.Generic;
 using Regex = System.Text.RegularExpressions;
 
 namespace Sharpen;
 
+public class BindException(string message) : SocketException(message) { }
 public class ConnectException(string message) : SocketException(message) { }
 public class SocketException(string message) : System.IO.IOException(message) { }
 public class UnknownHostException(string message) : System.IO.IOException(message) { }
@@ -23,20 +25,51 @@ public sealed class URI {
 		if (!m.Success || text.Contains(' ')) throw new URISyntaxException(text, "Illegal character");
 		string Part(int i) => m.Groups[i].Success ? m.Groups[i].Value : null;
 		(this.text, scheme, user, host, path, query, fragment) = (text, Part(1), Part(2), string.IsNullOrEmpty(Part(3)) ? null : Part(3), Part(5), Part(6), Part(7));
+		if (scheme == null && !text.StartsWith("//", System.StringComparison.Ordinal) && path.Split('/')[0].Contains(':')) throw new URISyntaxException(text, "Illegal character in scheme name");
 		if (!string.IsNullOrEmpty(Part(4))) port = int.Parse(Part(4));
 	}
 	public URI(string scheme, string user, string host, int port, string path, string query, string fragment) : this(Join(scheme, Escape(user, ":"), host, port, Escape(path, "/"), Escape(query, "/?"), Escape(fragment, "/?"))) { }
+	public static URI Create(string text) {
+		try {
+			return new URI(text);
+		} catch (URISyntaxException e) {
+			throw new System.ArgumentException(e.Message, e);
+		}
+	}
 	private static string Join(string scheme, string user, string host, int port, string path, string query, string fragment) => (scheme == null ? "" : scheme + ":") + (host == null ? "" : "//" + (user == null ? "" : user + "@") + host + (port < 0 ? "" : ":" + port)) + path + (query == null ? "" : "?" + query) + (fragment == null ? "" : "#" + fragment);
 	private static string Escape(string s, string allowed) => s == null ? null : string.Concat(System.Text.Encoding.UTF8.GetBytes(s).Select(b => b < 128 && (char.IsAsciiLetterOrDigit((char)b) || "-_.!~*'();:@&=+$,".Contains((char)b) || allowed.Contains((char)b)) ? ((char)b).ToString() : "%" + b.ToString("X2")));
 	public URL ToURL() => new(text);
 	public string GetScheme() => scheme;
 	public string GetHost() => host;
 	public int GetPort() => port;
-	public string GetRawPath() => path;
-	public string GetPath() => path == null ? null : System.Uri.UnescapeDataString(path);
+	public string GetRawPath() => IsOpaque ? null : path;
+	public string GetPath() => GetRawPath() is { } raw ? System.Uri.UnescapeDataString(raw) : null;
 	public string GetQuery() => query == null ? null : System.Uri.UnescapeDataString(query);
 	public string GetUserInfo() => user == null ? null : System.Uri.UnescapeDataString(user);
-	public URI Resolve(URI other) => other.scheme != null ? other : new(new System.Uri(new System.Uri(text), other.text).AbsoluteUri);
+	public string GetFragment() => fragment == null ? null : System.Uri.UnescapeDataString(fragment);
+	private bool IsOpaque => scheme != null && host == null && !path.StartsWith('/') && !text.StartsWith(scheme + "://", System.StringComparison.Ordinal);
+	public URI Resolve(string other) => Resolve(Create(other));
+	/// <summary>As RFC 2396 says it, with the empty path of the base taken as it is.</summary>
+	public URI Resolve(URI other) {
+		if (other.scheme != null || IsOpaque) return other;
+		if (other.host != null) return new(Join(scheme, other.user, other.host, other.port, other.path, other.query, other.fragment));
+		if (other.path == "" && other.query == null && other.fragment != null) return new(Join(scheme, user, host, port, path, query, other.fragment));
+		int slash = path.LastIndexOf('/');
+		return new(Join(scheme, user, host, port, other.path.StartsWith('/') ? other.path : Normalize((slash < 0 && scheme != null && other.path != "" ? "/" : path[..(slash + 1)]) + other.path), other.query, other.fragment));
+	}
+	public URI Normalize() => IsOpaque || Normalize(path) is var clean && clean == path ? this : new(Join(scheme, user, host, port, Normalize(path), query, fragment));
+	/// <summary>Takes out "." and "x/..".</summary>
+	private static string Normalize(string path) {
+		Net.List<string> all = new();
+		string[] names = path.Split('/', System.StringSplitOptions.RemoveEmptyEntries);
+		foreach (string name in names) {
+			if (name == ".") continue;
+			if (name != ".." || all.Count == 0 || all[^1] == "..") all.Add(name);
+			else all.RemoveAt(all.Count - 1);
+		}
+		if (!path.StartsWith('/') && all.Count > 0 && all[0] != names[0] && all[0].Contains(':')) all.Insert(0, ".");
+		return (path.StartsWith('/') ? "/" : "") + string.Join('/', all) + (all.Count > 0 && (path.EndsWith('/') || names[^1] is "." || names[^1] is ".." && all[^1] != "..") ? "/" : "");
+	}
 	public string ToASCIIString() => string.Concat(System.Text.Encoding.UTF8.GetBytes(text).Select(b => b < 128 ? ((char)b).ToString() : "%" + b.ToString("X2")));
 	public override bool Equals(object o) => o is URI u && u.text == text;
 	public override int GetHashCode() => text.GetHashCode();
@@ -335,17 +368,24 @@ public class InetAddress(System.Net.IPAddress of, string name) {
 			return name;
 		}
 	}
+	public override bool Equals(object o) => o is InetAddress a && a.of.Equals(of);
+	public override int GetHashCode() => of.GetHashCode();
 	public override string ToString() => name + "/" + of;
 }
 public abstract class SocketAddress { }
-public class InetSocketAddress(InetAddress address, int port) : SocketAddress {
-	public InetSocketAddress(int port) : this(new InetAddress(System.Net.IPAddress.Any, "0.0.0.0"), port) { }
+public class InetSocketAddress(InetAddress given, int port) : SocketAddress {
+	private readonly InetAddress address = given ?? new InetAddress(System.Net.IPAddress.Any, "0.0.0.0");
+	public InetSocketAddress(int port) : this((InetAddress)null, port) { }
 	public InetSocketAddress(string host, int port) : this(InetAddress.GetByName(host), port) { }
-	internal InetSocketAddress(System.Net.IPEndPoint p) : this(new InetAddress(p.Address, p.Address.ToString()), p.Port) { }
+	internal InetSocketAddress(System.Net.IPEndPoint p) : this(Plain(p.Address), p.Port) { }
+	/// <summary>The sockets of .NET speak both versions of IP, and then name an address of version 4 inside one of version 6.</summary>
+	private static InetAddress Plain(System.Net.IPAddress a) => a.Equals(System.Net.IPAddress.IPv6Any) ? null : a.IsIPv4MappedToIPv6 ? new(a.MapToIPv4(), a.MapToIPv4().ToString()) : new(a, a.ToString());
 	public virtual InetAddress GetAddress() => address;
 	public virtual int GetPort() => port;
 	public virtual string GetHostName() => address.GetHostName();
 	internal System.Net.IPEndPoint Net => new(address.of, port);
+	public override bool Equals(object o) => o is InetSocketAddress a && a.address.Equals(address) && a.GetPort() == port;
+	public override int GetHashCode() => address.GetHashCode() + port;
 	public override string ToString() => address + ":" + port;
 }
 public class Socket : Closeable {
@@ -360,8 +400,16 @@ public class Socket : Closeable {
 			throw new ConnectException(e.InnerException.Message);
 		}
 	}
-	public virtual InputStream GetInputStream() => new NetInputStream(new NetworkStream(of, false));
-	public virtual OutputStream GetOutputStream() => new NetOutputStream(new NetworkStream(of, false));
+	/// <summary>To close one of the two streams closes the socket.</summary>
+	private NetworkStream Streams() {
+		try {
+			return new(of, true);
+		} catch (System.Exception e) when (e is System.IO.IOException or System.ObjectDisposedException) {
+			throw new SocketException(e.Message);
+		}
+	}
+	public virtual InputStream GetInputStream() => new NetInputStream(Streams());
+	public virtual OutputStream GetOutputStream() => new NetOutputStream(Streams());
 	public virtual SocketAddress GetRemoteSocketAddress() => new InetSocketAddress((System.Net.IPEndPoint)of.RemoteEndPoint);
 	public virtual InetAddress GetInetAddress() => new InetSocketAddress((System.Net.IPEndPoint)of.RemoteEndPoint).GetAddress();
 	public virtual void SetSoTimeout(int millis) => of.ReceiveTimeout = millis;
@@ -371,13 +419,18 @@ public class ServerSocket : Closeable {
 	private readonly System.Net.Sockets.Socket of = new(SocketType.Stream, ProtocolType.Tcp);
 	public virtual void SetReuseAddress(bool on) => of.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, on);
 	public virtual void Bind(SocketAddress a, int waiting) {
-		of.Bind(((InetSocketAddress)a).Net);
-		of.Listen(waiting);
+		System.Net.IPEndPoint at = ((InetSocketAddress)a).Net;
+		try {
+			of.Bind(at.Address.Equals(System.Net.IPAddress.Any) && of.AddressFamily == AddressFamily.InterNetworkV6 ? new(System.Net.IPAddress.IPv6Any, at.Port) : at);
+			of.Listen(waiting);
+		} catch (System.Net.Sockets.SocketException e) {
+			throw new BindException(e.Message);
+		}
 	}
 	public virtual SocketAddress GetLocalSocketAddress() => new InetSocketAddress((System.Net.IPEndPoint)of.LocalEndPoint);
 	public virtual Socket Accept() {
 		try {
-			return new(of.Accept());
+			return new(of.AcceptAsync().GetAwaiter().GetResult()); // Accept() goes on waiting after Close() on some systems.
 		} catch (System.Exception e) when (e is System.Net.Sockets.SocketException or System.ObjectDisposedException) {
 			throw new SocketException(e.Message);
 		}

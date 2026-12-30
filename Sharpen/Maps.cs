@@ -613,6 +613,7 @@ public sealed class Optional<T> {
 	public bool IsEmpty() => value == null;
 	public T Get() => value == null ? throw new NoSuchElementException("No value present") : value;
 	public T OrElse(T other) => value == null ? other : value;
+	public T OrElseThrow() => Get();
 	public override bool Equals(object o) => o is Optional<T> other && object.Equals(value, other.value);
 	public override int GetHashCode() => value?.GetHashCode() ?? 0;
 }
@@ -646,6 +647,9 @@ public class Stream<T>(Net.IEnumerable<T> all) : AutoCloseable {
 	public Optional<T> FindFirst() => new(all.FirstOrDefault());
 	public Optional<T> FindAny() => new(all.FirstOrDefault());
 	public Optional<T> Min(Comparator<T> c) => new(all.OrderBy(e => e, Comparator.ToNet(c)).FirstOrDefault());
+	public Optional<T> Max(Comparator<T> c) => Min(c.Reversed());
+	public object[] ToArray() => all.Cast<object>().ToArray();
+	public A[] ToArray<A>(IntFunction<A[]> make) => all.Cast<A>().ToArray();
 	public void ForEach(Consumer<T> action) {
 		foreach (T t in all) action.Accept(t);
 	}
@@ -671,7 +675,8 @@ public sealed class IntStream(Net.IEnumerable<int> all) {
 	public int Sum() => all.Aggregate(0, (a, b) => a + b);
 }
 public sealed class LongStream(Net.IEnumerable<long> all) {
-	public long Sum() => all.Sum();
+	public static LongStream Of(params long[] all) => new(all);
+	public long Sum() => all.Aggregate(0L, (a, b) => a + b);
 	public long[] ToArray() => all.ToArray();
 }
 

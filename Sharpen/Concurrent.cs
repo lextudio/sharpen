@@ -195,10 +195,13 @@ public class ReentrantLock : Lock {
 	public virtual bool IsLocked() => Volatile.Read(ref count) > 0;
 	public virtual bool IsHeldByCurrentThread() => Monitor.IsEntered(monitor);
 }
-public class ReentrantReadWriteLock(bool fair) {
+public interface ReadWriteLock { Lock ReadLock(); Lock WriteLock(); }
+public class ReentrantReadWriteLock(bool fair = false) : ReadWriteLock {
 	private readonly ReaderWriterLockSlim rw = new(LockRecursionPolicy.SupportsRecursion);
 	public ReadLock_ ReadLock() => new(rw);
 	public WriteLock_ WriteLock() => new(rw);
+	Lock ReadWriteLock.ReadLock() => ReadLock();
+	Lock ReadWriteLock.WriteLock() => WriteLock();
 	public sealed class ReadLock_(ReaderWriterLockSlim rw) : Lock { public void Lock() => rw.EnterReadLock(); public bool TryLock() => rw.TryEnterReadLock(0); public void Unlock() => rw.ExitReadLock(); }
 	public sealed class WriteLock_(ReaderWriterLockSlim rw) : Lock { public void Lock() => rw.EnterWriteLock(); public bool TryLock() => rw.TryEnterWriteLock(0); public void Unlock() => rw.ExitWriteLock(); }
 }

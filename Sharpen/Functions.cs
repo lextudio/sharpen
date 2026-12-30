@@ -60,9 +60,12 @@ public static class Comparator {
 	public static Comparator<T> NaturalOrder<T>() => new ComparatorLambda<T>((a, b) => Natural(a, b));
 	public static Comparator<T> ReverseOrder<T>() => new ComparatorLambda<T>((a, b) => Natural(b, a));
 	public static Comparator<T> Comparing<T, U>(Function<T, U> key) => new ComparatorLambda<T>((a, b) => Natural(key.Apply(a), key.Apply(b)));
+	public static Comparator<T> Comparing<T, U>(Function<T, U> key, Comparator<U> order) => new ComparatorLambda<T>((a, b) => order.Compare(key.Apply(a), key.Apply(b)));
 	public static Comparator<T> ComparingInt<T>(ToIntFunction<T> key) => new ComparatorLambda<T>((a, b) => key.ApplyAsInt(a).CompareTo(key.ApplyAsInt(b)));
 	public static Comparator<T> ComparingLong<T>(ToLongFunction<T> key) => new ComparatorLambda<T>((a, b) => key.ApplyAsLong(a).CompareTo(key.ApplyAsLong(b)));
 	public static Comparator<T> Reversed<T>(this Comparator<T> c) => new ComparatorLambda<T>((a, b) => c.Compare(b, a));
 	public static Comparator<T> ThenComparingInt<T>(this Comparator<T> c, ToIntFunction<T> key) => new ComparatorLambda<T>((a, b) => c.Compare(a, b) is var r && r != 0 ? r : key.ApplyAsInt(a).CompareTo(key.ApplyAsInt(b)));
+	public static Comparator<T> ThenComparing<T>(this Comparator<T> c, Comparator<T> next) => new ComparatorLambda<T>((a, b) => c.Compare(a, b) is var r && r != 0 ? r : next.Compare(a, b));
+	public static Comparator<T> ThenComparingLong<T>(this Comparator<T> c, ToLongFunction<T> key) => new ComparatorLambda<T>((a, b) => c.Compare(a, b) is var r && r != 0 ? r : key.ApplyAsLong(a).CompareTo(key.ApplyAsLong(b)));
 	internal static System.Collections.Generic.IComparer<T> ToNet<T>(Comparator<T> c) => System.Collections.Generic.Comparer<T>.Create((a, b) => c == null ? Natural(a, b) : c.Compare(a, b));
 }

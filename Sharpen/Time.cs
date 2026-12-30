@@ -347,7 +347,7 @@ public class Calendar(TimeZone zone) {
 	public virtual Date GetTime() => new(GetTimeInMillis());
 	public virtual object Clone() => MemberwiseClone();
 }
-public class GregorianCalendar(TimeZone zone, Locale locale) : Calendar(zone) { }
+public class GregorianCalendar(TimeZone zone, Locale locale = null) : Calendar(zone) { }
 public class DateFormat {
 	public const int FULL = 0, LONG = 1, MEDIUM = 2, SHORT = 3, DEFAULT = 2;
 	private protected string pattern;
