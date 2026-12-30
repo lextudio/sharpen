@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>LeXtudio.Sharpen</AssemblyName>
+    <RootNamespace>Sharpen</RootNamespace>
+    <PackageId>LeXtudio.Sharpen</PackageId>
+    <Description>What code that was converted from Java by Sharpen needs of the Java library: collections, streams, files, threads, sockets and texts, over .NET.</Description>
+    <PackageTags>java sharpen ngit</PackageTags>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Members are named and arranged as in Java. -->
+    <NoWarn>$(NoWarn);CA1416;CS0108;CS1591;CS9113</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../LICENSE;../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

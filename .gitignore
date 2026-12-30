@@ -1,0 +1,9 @@
+.DS_Store
+.vs/
+.vscode/
+*.user
+bin/
+obj/
+artifacts/
+tmp/
+/converter/work/

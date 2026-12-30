@@ -1,4 +1,4 @@
-package ngit.gen;
+package sharpen;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -13,7 +13,7 @@ import org.eclipse.jdt.core.dom.*;
  * namespace Sharpen), only what .NET itself creates, throws or prints has the .NET type. All files are read first, because names and
  * visibility are decided for a method together with everything that overrides it.
  *
- * Usage: Translator (source folder) (target folder) (class path...)
+ * Usage: java -Droots=(package)=(namespace),... Translator (source folder) (target folder) (class path...)
  */
 public final class Translator {
 	private static final Map<String, String> TYPES = new HashMap<>();
@@ -291,12 +291,22 @@ public final class Translator {
 		return KEYWORDS.contains(name) ? "@" + name : name;
 	}
 
-	static String namespace(String name) {
-		if (!name.startsWith("org.eclipse.jgit")) return "Sharpen";
-		String rest = name.substring("org.eclipse.jgit".length());
-		if (rest.startsWith(".lib")) rest = rest.substring(4);
-		return "NGit" + Arrays.stream(rest.split("\\.")).filter(p -> !p.isEmpty()).map(p -> "." + pascal(p)).collect(Collectors.joining());
+	/** The packages that are converted and their namespaces, the longest first. */
+	private static final Map<String, String> ROOTS = new TreeMap<>(Comparator.comparingInt(String::length).reversed().thenComparing(Comparator.naturalOrder()));
+
+	static {
+		for (String root : System.getProperty("roots", "").split(",")) if (!root.isEmpty()) ROOTS.put(root.substring(0, root.indexOf('=')), root.substring(root.indexOf('=') + 1));
 	}
+
+	/** Everything that is not converted belongs to the support library. */
+	static String namespace(String name) {
+		for (var root : ROOTS.entrySet()) {
+			if (!name.equals(root.getKey()) && !name.startsWith(root.getKey() + ".")) continue;
+			return root.getValue() + Arrays.stream(name.substring(root.getKey().length()).split("\\.")).filter(p -> !p.isEmpty()).map(p -> "." + pascal(p)).collect(Collectors.joining());
+		}
+		return "Sharpen";
+	}
+
 
 	private String methodName(IMethodBinding method) {
 		if (isObjectMethod(method, "equals", 1)) return "Equals";
