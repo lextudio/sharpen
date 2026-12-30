@@ -22,6 +22,7 @@ public sealed class UnaryOperatorLambda<T>(System.Func<T, T> body) : UnaryOperat
 public interface BinaryOperator<T> : BiFunction<T, T, T> { }
 public sealed class BinaryOperatorLambda<T>(System.Func<T, T, T> body) : BinaryOperator<T> { public T Apply(T t, T u) => body(t, u); }
 public interface Predicate<in T> { bool Test(T t); }
+public static class Predicate { public static Predicate<T> Not<T>(Predicate<T> p) => new PredicateLambda<T>(t => !p.Test(t)); }
 public sealed class PredicateLambda<T>(System.Func<T, bool> body) : Predicate<T> { public bool Test(T t) => body(t); }
 public interface IntFunction<out R> { R Apply(int value); }
 public sealed class IntFunctionLambda<R>(System.Func<int, R> body) : IntFunction<R> { public R Apply(int value) => body(value); }

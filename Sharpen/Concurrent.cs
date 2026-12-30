@@ -583,6 +583,8 @@ public sealed class ProcessHandle {
 	public long Pid() => System.Environment.ProcessId;
 }
 public class Process(System.Diagnostics.Process process) {
+	/// <summary>For one that is not of this system: everything is overridden.</summary>
+	protected Process() : this(null) { }
 	public virtual void Destroy() {
 		try {
 			process.Kill();

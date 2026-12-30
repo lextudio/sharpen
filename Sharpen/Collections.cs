@@ -443,6 +443,7 @@ public class CopyOnWriteArrayList<E> : AbstractList<E> {
 	public override E Get(int index) => all[index];
 	public override E Set(int index, E e) => Change(l => { E old = l[index]; l[index] = e; return old; });
 	public override bool Add(E e) => Change(l => { l.Add(e); return true; });
+	public virtual bool AddIfAbsent(E e) => Change(l => { bool isNew = !l.Contains(e); if (isNew) l.Add(e); return isNew; });
 	public override void Add(int index, E e) => Change(l => { l.Insert(index, e); return true; });
 	public override E Remove(int index) => Change(l => { E old = l[index]; l.RemoveAt(index); return old; });
 	public override bool Remove(object o) => Change(l => { int i = l.FindIndex(e => object.Equals(e, o)); if (i >= 0) l.RemoveAt(i); return i >= 0; });

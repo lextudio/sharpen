@@ -8,13 +8,15 @@ public class DateTimeParseException(string message) : DateTimeException(message)
 public class ParseException(string message, int at) : System.Exception(message) { public int GetErrorOffset() => at; }
 
 public interface TemporalField { }
-public sealed class ChronoField : TemporalField { public static readonly ChronoField HOUR_OF_DAY = new(), YEAR = new(); }
+public sealed class ChronoField : TemporalField { public static readonly ChronoField HOUR_OF_DAY = new(), YEAR = new(), MONTH_OF_YEAR = new(), DAY_OF_MONTH = new(), MINUTE_OF_HOUR = new(), SECOND_OF_MINUTE = new(); }
 public interface TemporalUnit { Duration GetDuration(); }
 public sealed class ChronoUnit(Duration length) : TemporalUnit {
 	public static readonly ChronoUnit NANOS = new(Duration.OfNanos(1)), MICROS = new(Duration.OfNanos(1000)), MILLIS = new(Duration.OfMillis(1)), SECONDS = new(Duration.OfSeconds(1)), MINUTES = new(Duration.OfSeconds(60)), HOURS = new(Duration.OfSeconds(3600)), DAYS = new(Duration.OfSeconds(86400));
 	public Duration GetDuration() => length;
 }
 public interface TemporalAmount { }
+public interface TemporalQuery<out R> { R QueryFrom(TemporalAccessor t); }
+public sealed class TemporalQueryLambda<R>(System.Func<TemporalAccessor, R> body) : TemporalQuery<R> { public R QueryFrom(TemporalAccessor t) => body(t); }
 public interface TemporalAccessor { bool IsSupported(TemporalField f); }
 public interface Temporal : TemporalAccessor { }
 
@@ -155,6 +157,7 @@ public sealed class LocalDateTime(System.DateTime time) : Temporal {
 	public static LocalDateTime From(TemporalAccessor t) => new(TimeOf(t, true));
 	public static LocalDateTime OfInstant(Instant i, ZoneId z) => new(i.ToNet().AddSeconds(z.OffsetAt(i.ToNet())));
 	public ZonedDateTime AtZone(ZoneId z) => new(time, z);
+	public OffsetDateTime AtOffset(ZoneOffset o) => new(time, o);
 	public LocalDateTime MinusSeconds(long n) => new(time.AddSeconds(-n));
 	public LocalDateTime MinusMinutes(long n) => new(time.AddMinutes(-n));
 	public LocalDateTime MinusHours(long n) => new(time.AddHours(-n));
@@ -292,6 +295,24 @@ internal static class DatePattern {
 }
 public sealed class DateTimeFormatter(string pattern, CultureInfo culture, ZoneId zone) {
 	public static readonly DateTimeFormatter BASIC_ISO_DATE = new("yyyyMMdd", CultureInfo.InvariantCulture, null);
+	/// <summary>The patterns without the optional parts at the end, the longest first.</summary>
+	internal string[] shorter = System.Array.Empty<string>();
+	/// <summary>What the first of the queries says that can do something with it.</summary>
+	public TemporalAccessor ParseBest(CharSequence s, params TemporalQuery<object>[] queries) {
+		TemporalAccessor parsed = null;
+		foreach (string one in shorter.Prepend(pattern)) {
+			if (DatePattern.Read(one, culture, s.ToString(), true, out int at) is not { } p || at != s.Length()) continue;
+			parsed = p;
+			break;
+		}
+		if (parsed == null) throw new DateTimeParseException("Text '" + s + "' could not be parsed");
+		foreach (TemporalQuery<object> query in queries) {
+			try {
+				return (TemporalAccessor)query.QueryFrom(parsed);
+			} catch (DateTimeException) { }
+		}
+		throw new DateTimeParseException("Text '" + s + "' has none of the parts that are asked for");
+	}
 	internal LocalDate ParseDate(string s) => System.DateTime.TryParseExact(s, pattern, culture, DateTimeStyles.None, out System.DateTime day) ? new(day) : throw new DateTimeParseException("Text '" + s + "' could not be parsed at index 0");
 	public static DateTimeFormatter OfPattern(string p) => new(p, Locale.GetDefault().Culture, null);
 	public static DateTimeFormatter OfPattern(string p, Locale l) => new(p, l.Culture, null);
@@ -310,6 +331,23 @@ public sealed class DateTimeFormatter(string pattern, CultureInfo culture, ZoneI
 		return pattern == null ? Local(time) : DatePattern.Write(pattern, culture, time, (t as Zoned)?.Offset ?? (t as ZoneOffset)?.GetTotalSeconds() ?? 0, nanos);
 	}
 	public TemporalAccessor Parse(CharSequence s) => DatePattern.Read(pattern, culture, s.ToString(), true, out int at) is { } p && at == s.Length() ? p : throw new DateTimeParseException("Text '" + s + "' could not be parsed at index " + at);
+}
+
+/// <summary>For numbers of a fixed width; an optional part goes to the end.</summary>
+public sealed class DateTimeFormatterBuilder {
+	private readonly System.Collections.Generic.List<string> shorter = new();
+	private string pattern = "";
+	public DateTimeFormatterBuilder AppendValue(TemporalField f, int width) {
+		char letter = f == ChronoField.YEAR ? 'y' : f == ChronoField.MONTH_OF_YEAR ? 'M' : f == ChronoField.DAY_OF_MONTH ? 'd' : f == ChronoField.HOUR_OF_DAY ? 'H' : f == ChronoField.MINUTE_OF_HOUR ? 'm' : f == ChronoField.SECOND_OF_MINUTE ? 's'
+			: throw new System.ArgumentException("Unknown field");
+		pattern += new string(letter, width);
+		return this;
+	}
+	public DateTimeFormatterBuilder OptionalStart() {
+		shorter.Insert(0, pattern);
+		return this;
+	}
+	public DateTimeFormatter ToFormatter(Locale l) => new(pattern, l.Culture, null) { shorter = shorter.ToArray() };
 }
 
 public class Date(long millis) : Comparable<Date> {

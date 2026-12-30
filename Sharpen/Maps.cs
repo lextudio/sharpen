@@ -434,8 +434,8 @@ public class TreeMap<K, V> : AbstractMap<K, V>, NavigableMap<K, V> {
 	}
 	public virtual K FirstKey() => all.Count == 0 ? throw new NoSuchElementException() : all[0].key;
 	public virtual K LastKey() => all.Count == 0 ? throw new NoSuchElementException() : all[^1].key;
-	internal K CeilingKey(K key) => Find(key) is var i && i >= 0 ? At(i) : At(~i);
-	internal K FloorKey(K key) => Find(key) is var i && i >= 0 ? At(i) : At(~i - 1);
+	public virtual K CeilingKey(K key) => Find(key) is var i && i >= 0 ? At(i) : At(~i);
+	public virtual K FloorKey(K key) => Find(key) is var i && i >= 0 ? At(i) : At(~i - 1);
 	internal K HigherKey(K key) => Find(key) is var i && i >= 0 ? At(i + 1) : At(~i);
 	internal K LowerKey(K key) => Find(key) is var i && i >= 0 ? At(i - 1) : At(~i - 1);
 	public virtual NavigableSet<K> DescendingKeySet() {
@@ -566,6 +566,7 @@ public static class Collections {
 	public static NavigableSet<E> EmptyNavigableSet<E>() => new NavigableSetView<E>(new TreeSet<E>());
 	public static NavigableMap<K, V> EmptyNavigableMap<K, V>() => new SortedMapView<K, V>(new TreeMap<K, V>());
 	public static SortedMap<K, V> EmptySortedMap<K, V>() => new SortedMapView<K, V>(new TreeMap<K, V>());
+	public static ListIterator<E> EmptyListIterator<E>() => new ArrayList<E>().ListIterator();
 	public static Iterator<E> EmptyIterator<E>() => new NoIterator<E>();
 	public static bool Disjoint<A, B>(Collection<A> a, Collection<B> b) {
 		foreach (A e in a) if (b.Contains(e)) return false;
@@ -751,6 +752,7 @@ public class Stream<T>(Net.IEnumerable<T> all) : AutoCloseable {
 	public void ForEach(Consumer<T> action) {
 		foreach (T t in all) action.Accept(t);
 	}
+	public void ForEachOrdered(Consumer<T> action) => ForEach(action);
 	public List<T> ToList() => List.Of(all.ToArray());
 	public R Collect<R, A>(Collector<T, A, R> c) {
 		A into = c.Start();

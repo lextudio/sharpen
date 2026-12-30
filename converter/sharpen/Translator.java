@@ -3,6 +3,8 @@ package sharpen;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.function.Consumer;
 import java.util.stream.*;
 import org.eclipse.jdt.core.JavaCore;
@@ -13,7 +15,7 @@ import org.eclipse.jdt.core.dom.*;
  * namespace Sharpen), only what .NET itself creates, throws or prints has the .NET type. All files are read first, because names and
  * visibility are decided for a method together with everything that overrides it.
  *
- * Usage: java -Droots=(package)=(namespace),... Translator (source folder) (target folder) (class path...)
+ * Usage: java -Droots=(package)=(namespace),... [-Donly=(package),...] Translator (source folder) (target folder) (class path...)
  */
 public final class Translator {
 	private static final Map<String, String> TYPES = new HashMap<>();
@@ -34,7 +36,7 @@ public final class Translator {
 				"java.lang.InterruptedException", "System.Threading.ThreadInterruptedException", "java.lang.SecurityException", "System.Security.SecurityException", "java.io.IOException", "System.IO.IOException",
 				"java.io.EOFException", "System.IO.EndOfStreamException", "java.io.FileNotFoundException", "System.IO.FileNotFoundException", "java.lang.CloneNotSupportedException", "System.NotSupportedException",
 				"java.lang.Integer", "int?", "java.lang.Long", "long?", "java.lang.Short", "short?", "java.lang.Byte", "byte?", "java.lang.Character", "char?", "java.lang.Boolean", "bool?", "java.lang.Float", "float?",
-				"java.lang.Double", "double?", "java.lang.reflect.Constructor", "Sharpen.Constructor", "java.lang.Enum", "Sharpen.Enum", "java.lang.Number", "object"};
+				"java.lang.Double", "double?", "java.lang.reflect.Constructor", "Sharpen.Constructor", "java.lang.Enum", "Sharpen.Enum", "java.net.Proxy.Type", "Sharpen.ProxyType", "java.net.Authenticator.RequestorType", "Sharpen.AuthenticatorRequestorType", "java.lang.Number", "object"};
 		for (int i = 0; i < types.length; i += 2) {
 			TYPES.put(types[i], types[i + 1]);
 			if (types[i + 1].endsWith("Exception")) HELPERS.put(types[i], "Throwables");
@@ -63,6 +65,8 @@ public final class Translator {
 	private final Map<String, Integer> ordinals = new HashMap<>();
 	private final Map<String, Set<String>> namespaces = new HashMap<>();
 	private final Set<String> missing = new TreeSet<>();
+	/** Inner classes that the constructor of their base calls, with what it calls of them. */
+	private final Map<String, String> early = new HashMap<>();
 
 	public static void main(String[] args) throws IOException {
 		new Translator().run(Path.of(args[0]), Path.of(args[1]), Arrays.copyOfRange(args, 2, args.length));
@@ -92,7 +96,11 @@ public final class Translator {
 			}
 		}, null);
 		prepare();
+		findEarlyCalls();
 		int failed = 0;
+		int read = units.size();
+		units.removeIf(unit -> !isWritten(unit.ast.getPackage().getName().getFullyQualifiedName()));
+		if (units.size() < read) System.out.println("Of other assemblies: " + (read - units.size()) + " files");
 		for (Unit unit : units) {
 			String text;
 			try {
@@ -108,6 +116,104 @@ public final class Translator {
 		}
 		System.out.println("Translated " + (units.size() - failed) + " of " + units.size() + " files");
 		if (failed > 0) System.exit(1);
+	}
+
+	/**
+	 * Java gives an inner class the instance around it and what it captured before the constructor of the base class runs; a constructor of C# does
+	 * so after that. A class that the base calls while it is made, and that needs one of these then, gets a primary constructor.
+	 */
+	private void findEarlyCalls() {
+		Map<String, List<IMethodBinding>> calls = new HashMap<>();
+		Map<String, Set<IMethodBinding>> constructors = new HashMap<>();
+		Map<ITypeBinding, ASTNode> inner = new LinkedHashMap<>();
+		Map<String, ASTNode> needs = new HashMap<>();
+		for (Unit unit : units) unit.ast.accept(new ASTVisitor() {
+			private void type(ITypeBinding type, ASTNode node) {
+				if (type.isNested() && !Modifier.isStatic(type.getModifiers()) && type.isClass() && type.getSuperclass() != null && type.getSuperclass().isFromSource() && !type.isRecord()) inner.put(type, node);
+			}
+
+			@Override
+			public boolean visit(TypeDeclaration node) {
+				if (isWritten(unit.ast.getPackage().getName().getFullyQualifiedName())) type(node.resolveBinding(), node);
+				return true;
+			}
+
+			@Override
+			public boolean visit(AnonymousClassDeclaration node) {
+				if (isWritten(unit.ast.getPackage().getName().getFullyQualifiedName())) type(node.resolveBinding(), node);
+				return true;
+			}
+
+			@Override
+			public boolean visit(MethodDeclaration node) {
+				IMethodBinding method = node.resolveBinding();
+				List<IMethodBinding> all = new ArrayList<>();
+				if (node.getBody() != null) node.getBody().accept(new ASTVisitor() {
+					@Override
+					public boolean visit(MethodInvocation call) {
+						if (call.getExpression() == null || call.getExpression() instanceof ThisExpression) all.add(call.resolveMethodBinding().getMethodDeclaration());
+						return true;
+					}
+
+					@Override
+					public boolean visit(SuperMethodInvocation call) {
+						all.add(call.resolveMethodBinding().getMethodDeclaration());
+						return true;
+					}
+
+					@Override
+					public boolean visit(LambdaExpression node) {
+						return false;
+					}
+
+					@Override
+					public boolean visit(AnonymousClassDeclaration node) {
+						return false;
+					}
+				});
+				calls.put(method.getKey(), all);
+				needs.put(method.getKey(), node);
+				if (method.isConstructor()) constructors.computeIfAbsent(method.getDeclaringClass().getErasure().getKey(), _ -> new LinkedHashSet<>()).add(method);
+				return true;
+			}
+		});
+		inner.forEach((type, _) -> {
+			Deque<IMethodBinding> open = new ArrayDeque<>();
+			for (ITypeBinding base = type.getSuperclass(); base != null; base = base.getSuperclass()) open.addAll(constructors.getOrDefault(base.getErasure().getKey(), Set.of()));
+			Set<String> seen = new HashSet<>();
+			while (!open.isEmpty()) {
+				IMethodBinding method = open.pop();
+				if (!method.isConstructor() && !Modifier.isStatic(method.getModifiers())) {
+					for (IMethodBinding own : type.getDeclaredMethods()) if (overrides(own, method)) method = own.getMethodDeclaration();
+				}
+				if (!seen.add(method.getKey())) continue;
+				if (method.getDeclaringClass().isEqualTo(type.getTypeDeclaration()) && needs.get(method.getKey()) instanceof ASTNode body && usesOuter(body, type))
+					early.put(type.getKey(), type.getBinaryName() + "." + method.getName());
+				open.addAll(calls.getOrDefault(method.getKey(), List.of()));
+			}
+		});
+	}
+
+	private static boolean usesOuter(ASTNode body, ITypeBinding type) {
+		boolean[] found = {false};
+		body.accept(new ASTVisitor() {
+			@Override
+			public boolean visit(SimpleName node) {
+				IBinding binding = node.resolveBinding();
+				ITypeBinding owner = binding instanceof IVariableBinding v && v.isField() && !Modifier.isStatic(v.getModifiers()) ? v.getDeclaringClass() : binding instanceof IMethodBinding m && !Modifier.isStatic(m.getModifiers()) ? m.getDeclaringClass() : null;
+				boolean isMember = node.getParent() instanceof FieldAccess || node.getParent() instanceof QualifiedName q && q.getName() == node || node.getParent() instanceof MethodInvocation call && call.getName() == node && call.getExpression() != null;
+				if (owner != null && !isMember && !type.isSubTypeCompatible(owner.getErasure()) && !type.getErasure().isSubTypeCompatible(owner.getErasure())) found[0] = true;
+				if (binding instanceof IVariableBinding v && !v.isField() && v.getDeclaringMethod() != null && body instanceof MethodDeclaration own && !v.getDeclaringMethod().isEqualTo(own.resolveBinding()) && v.isEffectivelyFinal()) found[0] = true;
+				return true;
+			}
+
+			@Override
+			public boolean visit(ThisExpression node) {
+				if (node.getQualifier() != null) found[0] = true;
+				return true;
+			}
+		});
+		return found[0];
 	}
 
 	// ---- what is decided for all files together
@@ -298,6 +404,13 @@ public final class Translator {
 		for (String root : System.getProperty("roots", "").split(",")) if (!root.isEmpty()) ROOTS.put(root.substring(0, root.indexOf('=')), root.substring(root.indexOf('=') + 1));
 	}
 
+	/** The packages that are written, with those below them, when the others are in an assembly that exists already. */
+	private static final List<String> ONLY = Arrays.stream(System.getProperty("only", "").split(",")).filter(p -> !p.isEmpty()).toList();
+
+	private static boolean isWritten(String name) {
+		return ONLY.isEmpty() || ONLY.stream().anyMatch(p -> name.equals(p) || name.startsWith(p + "."));
+	}
+
 	/** Everything that is not converted belongs to the support library. */
 	static String namespace(String name) {
 		for (var root : ROOTS.entrySet()) {
@@ -448,6 +561,8 @@ public final class Translator {
 		private String plain(ITypeBinding type) {
 			String helper = HELPERS.get(qualified(type));
 			if (helper != null) return top("Sharpen", helper, false);
+			String known = TYPES.getOrDefault(qualified(type), "");
+			if (known.startsWith("Sharpen.")) return top("Sharpen", known.substring("Sharpen.".length()), false);
 			return named(type.getTypeDeclaration().getErasure(), "");
 		}
 
@@ -584,14 +699,34 @@ public final class Translator {
 			boolean hasAbstract = type.isEnum() && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isAbstract(m.getModifiers()));
 			String kind = isInterface ? "interface " : (Modifier.isAbstract(type.getModifiers()) || hasAbstract ? "abstract " : Modifier.isFinal(type.getModifiers()) && !type.isEnum() ? "sealed " : "") + "class ";
 			String visible = VISIBILITY[typeVisibility.getOrDefault(type.getKey(), INTERNAL)] + " ";
+			String[] head = beforeBase(type, name, bases(type), text);
+			text = head[2];
 			StringBuilder all = new StringBuilder(comment);
-			all.append(visible + kind + name + (isInterface ? variant(type) : parameters(type.getTypeParameters())) + bases(type) + constraints(type.getTypeParameters()) + " {\n" + text + "}\n");
+			all.append(visible + kind + name + (isInterface ? variant(type) : parameters(type.getTypeParameters())) + head[0] + head[1] + constraints(type.getTypeParameters()) + " {\n" + text + "}\n");
 			List<String> shared = own.shared;
 			scope = own.parent;
 			method = savedMethod;
 			into.add(all.toString());
 			if (!shared.isEmpty()) into.add(visible + "static class " + name + " {\n" + indent(String.join("\n", shared)) + "}\n");
 			if (isInterface && type.getFunctionalInterfaceMethod() != null) into.add(forLambda(type, visible, name));
+		}
+
+		/**
+		 * The parameters of a primary constructor, the list of bases and the body: as they were, or, for a class that the base calls while it is made,
+		 * with the one constructor turned into a primary one, whose fields are set before the base runs.
+		 */
+		private String[] beforeBase(ITypeBinding type, String name, String bases, String body) {
+			String called = early.get(type.getKey());
+			if (called == null) return new String[] {"", bases, body};
+			Matcher made = Pattern.compile("(?m)^\t(?:public|private|internal|protected internal) " + Pattern.quote(name) + "\\((.*)\\) : base\\((.*)\\) \\{\n(?:\t\tthis\\.\\w+ = \\w+;\n)*\t\\}\n\n?").matcher(body);
+			String first = " : " + base(type.getSuperclass());
+			if (!made.find() || !bases.startsWith(first) || body.contains("\t" + name + "(") && body.indexOf(" " + name + "(") != body.lastIndexOf(" " + name + "(")) {
+				System.out.println("Called before the instance around it is known: " + called);
+				return new String[] {"", bases, body};
+			}
+			String rest = body.substring(0, made.start()) + body.substring(made.end());
+			rest = rest.replaceAll("(?m)^(\tinternal readonly .+) (outer_|val_\\w+);$", "$1 $2 = $2;");
+			return new String[] {"(" + made.group(1) + ")", first + "(" + made.group(2) + ")" + bases.substring(first.length()), rest};
 		}
 
 		/** A class that calls a function, as an interface cannot be written as one in C#. */
@@ -850,10 +985,10 @@ public final class Translator {
 			return null;
 		}
 
-		/** Whether a protected method is one of the support library, which is another assembly: "protected internal" is wrong there. */
-		private boolean isOfLibrary(IMethodBinding method) {
+		/** Whether a protected method is one of another assembly, as the support library is: "protected internal" is wrong there. */
+		private boolean isOfOther(IMethodBinding method) {
 			for (ITypeBinding type = method.getDeclaringClass().getSuperclass(); type != null; type = type.getSuperclass())
-				if (!isOurs(type) && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isProtected(m.getModifiers()) && overrides(method, m))) return true;
+				if (!(isOurs(type) && isWritten(type.getPackage().getName())) && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isProtected(m.getModifiers()) && overrides(method, m))) return true;
 			return false;
 		}
 
@@ -931,7 +1066,7 @@ public final class Translator {
 			if (isOfObject(binding)) level = PUBLIC;
 			String text = node.getBody() == null ? null : statements(node.getBody().statements(), node.getBody());
 			if (text != null && Modifier.isSynchronized(modifiers)) text = "lock (" + (isStatic ? "typeof(" + type(type.getErasure()) + ")" : "this") + ") {\n" + indent(text) + "}\n";
-			String visible = type.isInterface() ? Modifier.isPrivate(modifiers) ? "private " : isStatic ? "public " : "" : (level == PROTECTED && isOfLibrary(binding) ? "protected" : VISIBILITY[level]) + " ";
+			String visible = type.isInterface() ? Modifier.isPrivate(modifiers) ? "private " : isStatic ? "public " : "" : (level == PROTECTED && isOfOther(binding) ? "protected" : VISIBILITY[level]) + " ";
 			if (isException(type) && isObjectMethod(binding, "getMessage", 0)) {
 				scope.members.add(comment + "public override string Message {\n\tget {\n" + indent(indent(text)) + "\t}\n}\n");
 				return;
@@ -1337,6 +1472,7 @@ public final class Translator {
 		private String label(Object value, ITypeBinding type) {
 			Expression expression = (Expression) value;
 			if (type.isEnum()) {
+				if (expression instanceof NullLiteral) return "case null";
 				IVariableBinding constant = (IVariableBinding) ((Name) expression).resolveBinding();
 				return "case " + ordinal(constant) + " /* " + constant.getName() + " */";
 			}
@@ -1357,7 +1493,8 @@ public final class Translator {
 
 		private String switched(SwitchStatement node) {
 			ITypeBinding type = node.getExpression().resolveTypeBinding();
-			StringBuilder all = new StringBuilder("switch (" + (type.isEnum() ? atom(node.getExpression()) + ".Ordinal()" : expression(node.getExpression())) + ") {\n");
+			boolean takesNull = node.statements().stream().anyMatch(s -> s instanceof SwitchCase c && c.expressions().stream().anyMatch(e -> e instanceof NullLiteral));
+			StringBuilder all = new StringBuilder("switch (" + (type.isEnum() ? atom(node.getExpression()) + (takesNull ? "?" : "") + ".Ordinal()" : expression(node.getExpression())) + ") {\n");
 			List<?> statements = node.statements();
 			StringBuilder section = new StringBuilder();
 			int from = node.getStartPosition();
@@ -1807,7 +1944,8 @@ public final class Translator {
 			List<String> parameters = hiddenParameters();
 			parameters.addAll(extra);
 			String create = "internal " + name + "(" + String.join(", ", parameters) + ")" + (forBase.isEmpty() ? "" : " : base(" + String.join(", ", forBase) + ")") + " {\n" + indent(start()) + "}\n\n";
-			String text = "private sealed class " + name + parameters(generic) + bases(type) + constraints(generic) + " {\n" + indent(create) + body + "}\n";
+			String[] head = beforeBase(type, name, bases(type), indent(create) + body);
+			String text = "private sealed class " + name + parameters(generic) + head[0] + head[1] + constraints(generic) + " {\n" + head[2] + "}\n";
 			List<String> shared = own.shared;
 			scope = own.parent;
 			returns = savedReturns;

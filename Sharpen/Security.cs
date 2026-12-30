@@ -84,7 +84,8 @@ public class Mac {
 
 // What the keys of java.security are asked for. SshdSharp makes them with BouncyCastle.
 public interface PublicKey : Key { }
-public interface PrivateKey : Key { }
+public interface PrivateKey : Key { void Destroy() => throw new DestroyFailedException(); }
+public class DestroyFailedException : GeneralSecurityException { }
 public class KeyPair(PublicKey open, PrivateKey secret) { public PublicKey GetPublic() => open; public PrivateKey GetPrivate() => secret; }
 public interface RSAKey { BigInteger GetModulus(); }
 public interface RSAPublicKey : PublicKey, RSAKey { BigInteger GetPublicExponent(); }

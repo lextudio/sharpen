@@ -154,8 +154,7 @@ public final class Desugar {
 				} else if (statement instanceof YieldStatement yield && returns) {
 					all.append("return " + text(yield.getExpression()) + ";\n");
 				} else {
-					String body = text((ASTNode) statement);
-					if (returns && body.contains("yield ")) throw new IllegalStateException("yield in a block: " + body);
+					String body = returns ? returned((ASTNode) statement) : text((ASTNode) statement);
 					all.append(body + "\n");
 					if (!ends((Statement) statement)) all.append("break;\n");
 				}
@@ -164,9 +163,29 @@ public final class Desugar {
 			return all.append("}").toString();
 		}
 
+		/** The text with "return" for the "yield" of the switch around it; a switch inside keeps its own. */
+		private String returned(ASTNode statement) {
+			List<Integer> yields = new ArrayList<>();
+			statement.accept(new ASTVisitor() {
+				@Override
+				public boolean visit(YieldStatement node) {
+					yields.add(node.getStartPosition() - statement.getStartPosition());
+					return true;
+				}
+
+				@Override
+				public boolean visit(SwitchExpression node) {
+					return false;
+				}
+			});
+			StringBuilder all = new StringBuilder(text(statement));
+			for (int at : yields.reversed()) all.replace(at, at + "yield".length(), "return");
+			return all.toString();
+		}
+
 		private static boolean ends(Statement statement) {
 			if (statement instanceof Block block) return !block.statements().isEmpty() && ends((Statement) block.statements().getLast());
-			return statement instanceof ReturnStatement || statement instanceof ThrowStatement || statement instanceof ContinueStatement;
+			return statement instanceof ReturnStatement || statement instanceof YieldStatement yield && !yield.isImplicit() || statement instanceof ThrowStatement || statement instanceof ContinueStatement;
 		}
 
 		@Override

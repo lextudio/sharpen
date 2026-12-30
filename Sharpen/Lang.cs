@@ -21,7 +21,7 @@ public class NoSuchElementException : RuntimeException { public NoSuchElementExc
 public class ConcurrentModificationException : RuntimeException { }
 public class MissingResourceException(string message) : RuntimeException(message) { }
 public class NumberFormatException(string message) : System.ArgumentException(message) { }
-public class IllegalThreadStateException : System.ArgumentException { }
+public class IllegalThreadStateException : System.ArgumentException { public IllegalThreadStateException() { } public IllegalThreadStateException(string message) : base(message) { } }
 public class ClassNotFoundException(string message) : System.Exception(message) { }
 public class NoSuchMethodException(string message) : System.Exception(message) { }
 public class IllegalAccessException(string message) : System.Exception(message) { }
@@ -120,6 +120,8 @@ public static class Strings {
 	public static bool StartsWithOrdinal(this string s, string part) => s.StartsWith(part, Exact);
 	public static bool StartsWithOrdinal(this string s, string part, int from) => from >= 0 && from <= s.Length && System.MemoryExtensions.StartsWith(System.MemoryExtensions.AsSpan(s, from), part, Exact);
 	public static bool EndsWithOrdinal(this string s, string part) => s.EndsWith(part, Exact);
+	public static bool RegionMatches(this string s, bool ignoreCase, int at, string o, int from, int length) => at >= 0 && from >= 0 && at <= (long)s.Length - length && from <= (long)o.Length - length
+		&& (length <= 0 || string.Compare(s, at, o, from, length, ignoreCase ? System.StringComparison.OrdinalIgnoreCase : System.StringComparison.Ordinal) == 0);
 	public static bool EqualsIgnoreCase(this string s, string o) => s.Equals(o, System.StringComparison.OrdinalIgnoreCase);
 	public static byte[] GetBytes(this string s) => StandardCharsets.UTF_8.encoding.GetBytes(s);
 	public static string New(byte[] b, int from, int count, string cs) => New(b, from, count, Charset.ForName(cs));
@@ -378,6 +380,7 @@ public static class Character {
 	public static bool IsLowerCase(char c) => char.IsLower(c);
 	public static bool IsUpperCase(char c) => char.IsUpper(c);
 	/// <summary>In Java the spaces that do not break are none, and the four separators of ASCII are.</summary>
+	public static bool IsSpaceChar(char c) => char.IsSeparator(c);
 	public static bool IsWhitespace(char c) => c is >= '\t' and <= '\r' or >= '\x1c' and <= '\x1f' || char.IsWhiteSpace(c) && c is not ('\u00a0' or '\u2007' or '\u202f' or '\u0085');
 	public static bool IsWhitespace(int c) => IsWhitespace((char)c);
 	public static char ToTitleCase(char c) => char.ToUpperInvariant(c);

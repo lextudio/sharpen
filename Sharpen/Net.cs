@@ -28,6 +28,7 @@ public sealed class URI {
 		if (scheme == null && !text.StartsWith("//", System.StringComparison.Ordinal) && path.Split('/')[0].Contains(':')) throw new URISyntaxException(text, "Illegal character in scheme name");
 		if (!string.IsNullOrEmpty(Part(4))) port = int.Parse(Part(4));
 	}
+	public URI(string scheme, string rest, string fragment) : this(scheme + ":" + Escape(rest, "/?:@") + (fragment == null ? "" : "#" + Escape(fragment, "/?"))) { }
 	public URI(string scheme, string user, string host, int port, string path, string query, string fragment) : this(Join(scheme, Escape(user, ":"), host, port, Escape(path, "/"), Escape(query, "/?"), Escape(fragment, "/?"))) { }
 	public static URI Create(string text) {
 		try {
@@ -113,11 +114,28 @@ public sealed class URL {
 public static class URLEncoder { public static string Encode(string s, Charset cs) => string.Concat(cs.encoding.GetBytes(s).Select(b => b < 128 && (char.IsAsciiLetterOrDigit((char)b) || "-_.*".Contains((char)b)) ? ((char)b).ToString() : b == ' ' ? "+" : "%" + b.ToString("X2"))); }
 public static class URLDecoder { public static string Decode(string s, Charset cs) => cs.encoding.GetString(System.Net.WebUtility.UrlDecodeToBytes(System.Text.Encoding.UTF8.GetBytes(s), 0, System.Text.Encoding.UTF8.GetByteCount(s))); }
 
-public sealed class Proxy(System.Net.IWebProxy of) {
-	public Proxy(ProxyType type, InetSocketAddress at) : this(new System.Net.WebProxy(at.GetHostName(), at.GetPort())) { }
-	public ProxyType Type() => of == null ? ProxyType.DIRECT : ProxyType.HTTP;
-	 public static readonly Proxy NO_PROXY = new(null); internal readonly System.Net.IWebProxy of = of; }
-public enum ProxyType { DIRECT, HTTP, SOCKS }
+public sealed class Proxy {
+	internal readonly System.Net.IWebProxy of;
+	private readonly ProxyType type;
+	private readonly InetSocketAddress at;
+	public static readonly Proxy NO_PROXY = new(null);
+	/// <summary>The one of the system, which chooses for each address: it has no address of its own.</summary>
+	public Proxy(System.Net.IWebProxy of) => (this.of, type) = (of, of == null ? ProxyType.DIRECT : ProxyType.HTTP);
+	public Proxy(ProxyType type, InetSocketAddress at) {
+		(this.type, this.at) = (type, at);
+		of = new System.Net.WebProxy((type == ProxyType.SOCKS ? "socks5://" : "http://") + at.GetHostString() + ":" + at.GetPort());
+	}
+	public ProxyType Type() => type;
+	public SocketAddress Address() => at;
+}
+public sealed class ProxyType : Enum {
+	private static ProxyType Make(string name, int n) => (ProxyType)new ProxyType().Init(name, n);
+	public static readonly ProxyType DIRECT = Make("DIRECT", 0), HTTP = Make("HTTP", 1), SOCKS = Make("SOCKS", 2);
+}
+public sealed class AuthenticatorRequestorType : Enum {
+	private static AuthenticatorRequestorType Make(string name, int n) => (AuthenticatorRequestorType)new AuthenticatorRequestorType().Init(name, n);
+	public static readonly AuthenticatorRequestorType PROXY = Make("PROXY", 0), SERVER = Make("SERVER", 1);
+}
 public class ProxySelector {
 	public virtual void ConnectFailed(URI uri, SocketAddress to, System.IO.IOException e) { }
 	private static ProxySelector selector = new();
@@ -128,9 +146,24 @@ public class ProxySelector {
 }
 public class PasswordAuthentication(string user, char[] password) { public string GetUserName() => user; public char[] GetPassword() => password; }
 public abstract class Authenticator {
+	private static Authenticator chosen;
+	private string host, prompt, scheme;
+	private int port = -1;
+	private AuthenticatorRequestorType kind;
+	public static void SetDefault(Authenticator a) => chosen = a;
+	public static PasswordAuthentication RequestPasswordAuthentication(string host, InetAddress address, int port, string protocol, string prompt, string scheme, URL url, AuthenticatorRequestorType kind) {
+		if (chosen is not Authenticator a) return null;
+		lock (a) {
+			(a.host, a.port, a.prompt, a.scheme, a.kind) = (host, port, prompt, scheme, kind);
+			return a.GetPasswordAuthentication();
+		}
+	}
 	protected virtual PasswordAuthentication GetPasswordAuthentication() => null;
-	protected internal string GetRequestingHost() => null;
-	protected internal int GetRequestingPort() => -1;
+	protected internal string GetRequestingHost() => host;
+	protected internal int GetRequestingPort() => port;
+	protected internal string GetRequestingPrompt() => prompt;
+	protected internal string GetRequestingScheme() => scheme;
+	protected internal AuthenticatorRequestorType GetRequestorType() => kind;
 }
 public class HttpCookie(string name, string value) {
 	private string domain, path;
@@ -239,7 +272,7 @@ public abstract class URLConnection(URL url) {
 }
 /// <summary>A request with HttpClient. It goes out when the answer is asked for, or with the first byte if it is sent in parts.</summary>
 public class HttpURLConnection(URL url, Proxy proxy) : URLConnection(url) {
-	public const int HTTP_OK = 200, HTTP_CREATED = 201, HTTP_NOT_AUTHORITATIVE = 203, HTTP_MOVED_PERM = 301, HTTP_MOVED_TEMP = 302, HTTP_SEE_OTHER = 303, HTTP_UNAUTHORIZED = 401, HTTP_FORBIDDEN = 403, HTTP_NOT_FOUND = 404;
+	public const int HTTP_OK = 200, HTTP_CREATED = 201, HTTP_NOT_AUTHORITATIVE = 203, HTTP_MOVED_PERM = 301, HTTP_MOVED_TEMP = 302, HTTP_SEE_OTHER = 303, HTTP_UNAUTHORIZED = 401, HTTP_FORBIDDEN = 403, HTTP_NOT_FOUND = 404, HTTP_PROXY_AUTH = 407;
 	private static readonly System.Collections.Concurrent.ConcurrentDictionary<(bool, bool, System.Net.IWebProxy), HttpClient> clients = new();
 	private sealed class Body(PipedInputStream from) : HttpContent {
 		protected override async System.Threading.Tasks.Task SerializeToStreamAsync(System.IO.Stream to, System.Net.TransportContext c) {

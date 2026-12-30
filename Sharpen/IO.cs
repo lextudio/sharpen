@@ -8,7 +8,7 @@ namespace Sharpen;
 public class InterruptedIOException : System.IO.IOException { public InterruptedIOException() { } public InterruptedIOException(string message) : base(message) { } }
 public class SocketTimeoutException(string message) : InterruptedIOException(message) { }
 public class InvalidObjectException(string message) : System.IO.IOException(message) { }
-public class StreamCorruptedException(string message) : System.IO.IOException(message) { }
+public class StreamCorruptedException(string message) : System.IO.IOException(message) { public StreamCorruptedException() : this(null) { } }
 public class UnsupportedEncodingException(string message) : System.IO.IOException(message) { }
 public class UncheckedIOException : RuntimeException {
 	public UncheckedIOException(System.IO.IOException cause) : base(Throwables.TextOf(cause), cause) { }
