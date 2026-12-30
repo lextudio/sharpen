@@ -210,7 +210,8 @@ public final class Desugar {
 				print.append((print.isEmpty() ? "\"" : " + \", ") + id + "=\" + " + id);
 				if (!declared.contains(id + "/0")) members.append("\n/** @return " + id + " */\npublic " + type + " " + id + "() {\nreturn " + id + ";\n}\n");
 			}
-			String access = Modifier.isPublic(node.getModifiers()) ? "public " : Modifier.isPrivate(node.getModifiers()) ? "private " : "";
+			boolean isPublic = Modifier.isPublic(node.getModifiers()) || node.getParent() instanceof TypeDeclaration outer && outer.isInterface();
+			String access = isPublic ? "public " : Modifier.isPrivate(node.getModifiers()) ? "private " : "";
 			if (!hasConstructor) all.append("\n" + access + name + "(" + parameters + ") {\n" + before + "\n" + set + "}\n");
 			if (!declared.contains("equals/1"))
 				members.append("\n@Override\npublic boolean equals(Object o) {\nif (!(o instanceof " + name + ")) {\nreturn false;\n}\n" + name + " other = (" + name + ") o;\nreturn true" + same + ";\n}\n");
