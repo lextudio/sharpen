@@ -98,6 +98,12 @@ XML documentation, and simple HTML too. A reference to something that C# cannot 
 library, its project needs `<GenerateDocumentationFile>true</GenerateDocumentationFile>`; the warnings that the original text causes are CS0419
 (a link to one of several overloads), CS1573 (not every parameter is described) and CS1591 (no comment at all).
 
+### Streams
+
+`InputStream` and `OutputStream` of the support library and `System.IO.Stream` stand for each other, so that `channel.SetOut(memoryStream)` and
+`new StreamReader(channel.GetInvertedOut())` work. The streams stay those of Java inside, where the end of a stream is -1 and not 0. This is part
+of the support library and has no switch: it changes nothing for code that does not use it.
+
 ### Await
 
 A future that is an interface `F<T>` with `addListener(L<T>)`, where `L` is a functional interface that is told the `T`, can be awaited. Where an

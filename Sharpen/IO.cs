@@ -19,6 +19,12 @@ public abstract class ObjectInputStream : InputStream { public abstract int Read
 public abstract class ObjectOutputStream : OutputStream { public abstract void WriteInt(int i); public abstract void WriteLong(long l); }
 
 public abstract class InputStream : Closeable {
+	/// <summary>This stream where .NET wants one. Closing that closes this.</summary>
+	public static implicit operator System.IO.Stream(InputStream of) =>
+		of == null ? null : of.GetType() == typeof(NetInputStream) ? ((NetInputStream)of).Net : new AsNet(of, null, owns: true);
+	/// <summary>A stream of .NET where Java's is wanted. Closing this closes that.</summary>
+	public static implicit operator InputStream(System.IO.Stream of) =>
+		of == null ? null : of is AsNet { In: { } java } ? java : new NetInputStream(of);
 	public abstract int Read();
 	public virtual int Read(byte[] b) => Read(b, 0, b.Length);
 	public virtual int Read(byte[] b, int off, int len) {
@@ -71,6 +77,12 @@ public abstract class InputStream : Closeable {
 
 public abstract class OutputStream : Closeable {
 	private sealed class Null : OutputStream { public override void Write(int b) { } public override void Write(byte[] b, int off, int len) { } }
+	/// <summary>This stream where .NET wants one. Closing that closes this.</summary>
+	public static implicit operator System.IO.Stream(OutputStream of) =>
+		of == null ? null : of.GetType() == typeof(NetOutputStream) ? ((NetOutputStream)of).Net : new AsNet(null, of, owns: true);
+	/// <summary>A stream of .NET where Java's is wanted. Closing this closes that.</summary>
+	public static implicit operator OutputStream(System.IO.Stream of) =>
+		of == null ? null : of is AsNet { Out: { } java } ? java : new NetOutputStream(of);
 	public abstract void Write(int b);
 	public virtual void Write(byte[] b) => Write(b, 0, b.Length);
 	public virtual void Write(byte[] b, int off, int len) {
@@ -84,12 +96,14 @@ public abstract class OutputStream : Closeable {
 /// <summary>A stream of .NET.</summary>
 public class NetInputStream(System.IO.Stream of) : InputStream {
 	protected System.IO.Stream of = of;
+	internal System.IO.Stream Net => of;
 	public override int Read() => Guard.Try(of.ReadByte);
 	public override int Read(byte[] b, int off, int len) => len == 0 ? 0 : Guard.Try(() => of.Read(b, off, len)) is var n && n == 0 ? -1 : n;
 	public override void Close() => of.Dispose();
 }
 public class NetOutputStream(System.IO.Stream of) : OutputStream {
 	protected System.IO.Stream of = of;
+	internal System.IO.Stream Net => of;
 	public override void Write(int b) => Write(new[] { (byte)b }, 0, 1);
 	public override void Write(byte[] b, int off, int len) => Guard.Try(() => { of.Write(b, off, len); return 0; });
 	public override void Flush() => Guard.Try(() => { of.Flush(); return 0; });
@@ -690,4 +704,28 @@ public class File : Comparable<File> {
 	public override bool Equals(object o) => o is File f && string.Equals(path, f.path, windows ? System.StringComparison.OrdinalIgnoreCase : System.StringComparison.Ordinal);
 	public override int GetHashCode() => windows ? System.StringComparer.OrdinalIgnoreCase.GetHashCode(path) : path.GetHashCode();
 	public override string ToString() => path;
+}
+
+/// <summary>A stream of Java as one of .NET.</summary>
+internal sealed class AsNet(InputStream @in, OutputStream @out, bool owns = false) : System.IO.Stream {
+	internal InputStream In => @in;
+	internal OutputStream Out => @out;
+	public override bool CanRead => @in != null;
+	public override bool CanWrite => @out != null;
+	public override bool CanSeek => false;
+	public override long Length => throw new System.NotSupportedException();
+	public override long Position { get => throw new System.NotSupportedException(); set => throw new System.NotSupportedException(); }
+	// The end is -1 in Java and 0 in .NET.
+	public override int Read(byte[] b, int off, int len) => System.Math.Max(0, @in.Read(b, off, len));
+	public override void Write(byte[] b, int off, int len) => @out.Write(b, off, len);
+	public override void Flush() => @out?.Flush();
+	public override long Seek(long n, System.IO.SeekOrigin from) => throw new System.NotSupportedException();
+	public override void SetLength(long n) => throw new System.NotSupportedException();
+	protected override void Dispose(bool disposing) {
+		if (disposing && owns) {
+			@in?.Close();
+			@out?.Close();
+		}
+		base.Dispose(disposing);
+	}
 }

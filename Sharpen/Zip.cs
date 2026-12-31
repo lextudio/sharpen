@@ -467,19 +467,6 @@ public class InflaterInputStream(InputStream @in, Inflater inf, int size) : Filt
 	public override int Available() => eof ? 0 : 1;
 	public override bool MarkSupported() => false;
 }
-/// <summary>Reads the stream of Java as one of .NET.</summary>
-internal sealed class AsNet(InputStream @in, OutputStream @out) : System.IO.Stream {
-	public override bool CanRead => @in != null;
-	public override bool CanWrite => @out != null;
-	public override bool CanSeek => false;
-	public override long Length => throw new System.NotSupportedException();
-	public override long Position { get => throw new System.NotSupportedException(); set => throw new System.NotSupportedException(); }
-	public override int Read(byte[] b, int off, int len) => System.Math.Max(0, @in.Read(b, off, len));
-	public override void Write(byte[] b, int off, int len) => @out.Write(b, off, len);
-	public override void Flush() => @out?.Flush();
-	public override long Seek(long n, System.IO.SeekOrigin from) => throw new System.NotSupportedException();
-	public override void SetLength(long n) => throw new System.NotSupportedException();
-}
 public class GZIPInputStream(InputStream @in) : NetInputStream(new GZipStream(new AsNet(@in, null), CompressionMode.Decompress)) {
 	private readonly InputStream @in = @in;
 	public override void Close() { base.Close(); @in.Close(); }
