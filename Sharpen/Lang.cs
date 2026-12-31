@@ -501,8 +501,14 @@ public static class Modifier {
 	public static bool IsStatic(int m) => (m & STATIC) != 0;
 	public static bool IsFinal(int m) => (m & FINAL) != 0;
 }
+/// <summary>How Java calls a field that C# calls otherwise.</summary>
+[System.AttributeUsage(System.AttributeTargets.Field)]
+public sealed class JavaNameAttribute(string name) : System.Attribute {
+	public string Name => name;
+}
 public sealed class Field(System.Reflection.FieldInfo of) {
-	public string GetName() => of.Name;
+	internal static string NameOf(System.Reflection.FieldInfo of) => ((JavaNameAttribute)System.Attribute.GetCustomAttribute(of, typeof(JavaNameAttribute)))?.Name ?? of.Name;
+	public string GetName() => NameOf(of);
 	public void SetAccessible(bool on) { }
 	public int GetModifiers() => (of.IsStatic ? Modifier.STATIC : 0) | (of.IsPublic ? Modifier.PUBLIC : 0) | (of.IsInitOnly || of.IsLiteral ? Modifier.FINAL : 0);
 	public byte GetByte(object on) => (byte)Get(on);
@@ -548,7 +554,8 @@ public static class Classes {
 	public static ClassLoader GetClassLoader(this System.Type t) => loaders.GetOrAdd(t.Assembly, a => new(a));
 	public static InputStream GetResourceAsStream(this System.Type t, string name) => t.GetClassLoader().GetResourceAsStream(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
 	public static URL GetResource(this System.Type t, string name) => t.GetClassLoader().GetResource(name[0] == '/' ? name[1..] : t.Namespace.Replace('.', '/') + "/" + name);
-	public static Field GetDeclaredField(this System.Type t, string name) => t.GetField(name, Any) is { } f ? new Field(f) : throw new System.MissingFieldException(t.FullName, name);
+	public static Field GetDeclaredField(this System.Type t, string name) =>
+		(t.GetFields(Any).FirstOrDefault(f => Field.NameOf(f) == name) ?? t.GetField(name, Any)) is { } f ? new Field(f) : throw new System.MissingFieldException(t.FullName, name);
 	public static Method GetDeclaredMethod(this System.Type t, string name, params System.Type[] types) => GetMethod(t, name, types);
 	public static Package GetPackage(this System.Type t) => new(t);
 	public static Field[] GetFields(this System.Type t) => t.GetFields().Select(f => new Field(f)).ToArray();

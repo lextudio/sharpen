@@ -87,6 +87,7 @@ Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 | `Properties` | getters and setters become properties |
 | `XmlDocs` | Javadoc becomes the XML documentation that editors show |
 | `Await` | `await` can wait for the library's futures |
+| `Constants` | Constants and enum values are named as in C#: `MaxValue` for `MAX_VALUE` |
 
 Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
 new version.
@@ -109,6 +110,13 @@ of the support library and has no switch: it changes nothing for code that does 
 The collections of the support library are those of .NET too: a `java.util.Collection` is an `ICollection<T>`, a `List` an `IList<T>` and a `Map`
 an `IDictionary<K, V>`, each with its read-only form, so they take `Count`, an index and LINQ. As .NET asks of a dictionary, `map[key]` throws for a
 key that is not there, where `map.Get(key)` gives null. A `Set` is not an `ISet<T>`. This is part of the support library and has no switch.
+
+### Constants
+
+`static final` fields and enum values in capitals take the names of C#: `MAX_VALUE` becomes `MaxValue`, `SHA2_256` becomes `Sha2_256`. A constant
+keeps its Java name where the new one is taken, as by a method or by another constant. `Name()` and `ValueOf()` of an enum, and the reflection of the
+support library, still know the Java names (`[Sharpen.JavaName]`). Code that reflects with `System.Reflection` sees the new ones. The constants of the
+support library itself, as `TimeUnit.SECONDS`, keep their names.
 
 ### Time
 

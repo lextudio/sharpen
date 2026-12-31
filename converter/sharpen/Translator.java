@@ -72,10 +72,14 @@ public final class Translator {
 			"java.io.FileNotFoundException", "java.io.EOFException");
 	/** Whether Javadoc becomes documentation of C#. */
 	private static final boolean XML_DOCS = on("XmlDocs");
+	/** Whether constants are named as those of C# are: MaxValue rather than MAX_VALUE. */
+	private static final boolean CONSTANTS = on("Constants");
 	/** Whether "await" can wait for the futures of the library. */
 	private static final boolean AWAIT = on("Await");
 	private final Set<String> missing = new TreeSet<>();
 	private final Set<String> takenValue = new HashSet<>();
+	/** For each type that was asked about, the new names of its constants by their Java names. */
+	private final Map<String, Map<String, String>> constantNames = new HashMap<>();
 	private final Map<String, Properties.Effects> effects = new HashMap<>();
 	private Properties properties;
 	/** Inner classes that the constructor of their base calls, with what it calls of them. */
@@ -436,6 +440,61 @@ public final class Translator {
 		return KEYWORDS.contains(name) ? "@" + name : name;
 	}
 
+	/** What C# calls the field. It depends on its type and the bases of that only, so that all conversions that see the type agree. */
+	private String fieldName(IVariableBinding field) {
+		IVariableBinding declaration = field.getVariableDeclaration();
+		ITypeBinding type = declaration.getDeclaringClass();
+		if (!CONSTANTS || type == null || !type.isFromSource()) return declaration.getName();
+		return constants(type.getTypeDeclaration()).getOrDefault(declaration.getName(), declaration.getName());
+	}
+
+	private Map<String, String> constants(ITypeBinding type) {
+		Map<String, String> known = constantNames.get(type.getKey());
+		if (known != null) return known;
+		Map<String, String> names = new HashMap<>();
+		constantNames.put(type.getKey(), names);
+		Set<String> taken = new HashSet<>(List.of("Equals", "GetHashCode", "ToString", "GetType", "Finalize", "MemberwiseClone", "ReferenceEquals"));
+		if (type.isEnum()) taken.addAll(List.of("Name", "Ordinal", "CompareTo", "ValueOf", "Values", "Init", "Declaring", "All", "GetDeclaringClass"));
+		List<ITypeBinding> all = new ArrayList<>(allBases(type));
+		all.add(type);
+		for (ITypeBinding one : all) {
+			for (IMethodBinding method : one.getDeclaredMethods()) if (!method.isConstructor()) taken.add(methodName(method.getMethodDeclaration()));
+			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(simple(nested));
+			for (IVariableBinding field : one.getDeclaredFields()) {
+				taken.add(field.getName());
+				if (one != type) taken.add(fieldName(field));
+			}
+			taken.add(simple(one));
+		}
+		Map<String, List<String>> wanted = new HashMap<>();
+		for (IVariableBinding field : type.getDeclaredFields()) {
+			int modifiers = field.getModifiers();
+			boolean constant = field.isEnumConstant() || type.isInterface() || Modifier.isStatic(modifiers) && Modifier.isFinal(modifiers);
+			if (constant && CONSTANT.matcher(field.getName()).matches()) wanted.computeIfAbsent(constantCase(field.getName()), _ -> new ArrayList<>()).add(field.getName());
+		}
+		wanted.forEach((name, fields) -> {
+			if (fields.size() == 1 && !taken.contains(name)) names.put(fields.getFirst(), name);
+		});
+		return names;
+	}
+
+	private static final Pattern CONSTANT = Pattern.compile("[A-Z][A-Z0-9]*(_[A-Z0-9]+)*");
+
+	/** MAX_VALUE is MaxValue, SHA2_256 is Sha2_256: the line stays between two numbers. */
+	private static String constantCase(String name) {
+		StringBuilder all = new StringBuilder();
+		for (String word : name.split("_")) {
+			if (!all.isEmpty() && Character.isDigit(all.charAt(all.length() - 1)) && Character.isDigit(word.charAt(0))) all.append('_');
+			all.append(word.charAt(0)).append(word.substring(1).toLowerCase(Locale.ROOT));
+		}
+		return all.toString();
+	}
+
+	/** The mark that keeps the name of Java for those who read fields by name. */
+	private String javaName(IVariableBinding field) {
+		return fieldName(field).equals(field.getName()) ? "" : "[Sharpen.JavaName(\"" + field.getName() + "\")] ";
+	}
+
 	/** The packages that are converted and their namespaces, the longest first. */
 	private static final Map<String, String> ROOTS = new TreeMap<>(Comparator.comparingInt(String::length).reversed().thenComparing(Comparator.naturalOrder()));
 
@@ -606,7 +665,7 @@ public final class Translator {
 						for (IMethodBinding other : base.getDeclaredMethods()) if (overrides(method.getMethodDeclaration(), other)) return null;
 				return name + "." + methodName(method.getMethodDeclaration());
 			}
-			if (binding instanceof IVariableBinding field) return ours ? name + "." + identifier(field.getName()) : name;
+			if (binding instanceof IVariableBinding field) return ours ? name + "." + identifier(fieldName(field)) : name;
 			return name;
 		}
 
@@ -691,7 +750,7 @@ public final class Translator {
 			all.add(of.type);
 			for (ITypeBinding type : all) {
 				for (IMethodBinding method : type.getDeclaredMethods()) if (!method.isConstructor()) of.memberNames.add(methodName(method));
-				for (IVariableBinding field : type.getDeclaredFields()) of.memberNames.add(field.getName());
+				for (IVariableBinding field : type.getDeclaredFields()) of.memberNames.add(fieldName(field));
 				for (ITypeBinding nested : type.getDeclaredTypes()) of.typeNames.add(simple(nested));
 			}
 		}
@@ -785,8 +844,10 @@ public final class Translator {
 					String create = constant.getAnonymousClassDeclaration() != null
 							? anonymous(constant.getAnonymousClassDeclaration(), constant.resolveConstructorBinding(), constant.arguments(), null)
 							: "new " + name + "(" + String.join(", ", arguments(constant.arguments(), constant.resolveConstructorBinding())) + ")";
-					scope.members.add(comments(from, constant.getName().getStartPosition()) + "public static readonly " + name + " " + identifier(id) + " = (" + name + ")" + create + ".Init(\"" + id + "\", " + constants.size() + ");\n");
-					constants.add(identifier(id));
+					IVariableBinding variable = constant.resolveVariable();
+					String called = identifier(fieldName(variable));
+					scope.members.add(comments(from, constant.getName().getStartPosition()) + javaName(variable) + "public static readonly " + name + " " + called + " = (" + name + ")" + create + ".Init(\"" + id + "\", " + constants.size() + ");\n");
+					constants.add(called);
 					from = constant.getStartPosition() + constant.getLength();
 				}
 				scope.members.add("private static readonly " + name + "[] values_ = { " + String.join(", ", constants) + " };\n");
@@ -1285,16 +1346,17 @@ public final class Translator {
 				boolean isStatic = Modifier.isStatic(modifiers), isFinal = Modifier.isFinal(modifiers);
 				Object constant = isStatic && isFinal ? field.getConstantValue() : null;
 				String value = initializer == null ? null : constant instanceof String s && !(initializer instanceof StringLiteral) ? literal(s) : converted(initializer, type);
-				String text = comment + marks(node) + VISIBILITY[level] + " ";
+				String text = comment + marks(node) + javaName(field) + VISIBILITY[level] + " ";
 				boolean later = !isStatic && initializer != null && needsThis(initializer);
 				if (constant instanceof Integer && initializer instanceof InfixExpression sum && overflows(sum)) value = "unchecked(" + value + ")";
 				if (constant != null) text += "const ";
 				else if (isStatic) text += isFinal ? "static readonly " : "static ";
 				else if (isFinal && !later) text += "readonly ";
 				if (Modifier.isVolatile(modifiers) && !type.getName().equals("long") && !type.getName().equals("double") && !TYPES.getOrDefault(qualified(type), "").endsWith("?")) text += "volatile ";
-				text += type(type) + " " + identifier(field.getName());
-				if (value != null && isStatic && constant == null && scope.inOrder) scope.forStatic.append(identifier(field.getName()) + " = " + value + ";\n");
-				else if (later) scope.init.append(identifier(field.getName()) + " = " + value + ";\n");
+				String called = identifier(fieldName(field));
+				text += type(type) + " " + called;
+				if (value != null && isStatic && constant == null && scope.inOrder) scope.forStatic.append(called + " = " + value + ";\n");
+				else if (later) scope.init.append(called + " = " + value + ";\n");
 				else if (value != null) text += " = " + value;
 				scope.sink().add(text + ";\n");
 				comment = "";
@@ -1802,7 +1864,7 @@ public final class Translator {
 					IVariableBinding field = (IVariableBinding) binding;
 					if (!(n.getQualifier().resolveBinding() instanceof ITypeBinding)) yield field(field, expression(n.getQualifier()));
 					// "Type.name" is not "name" where a variable has the same name.
-					String name = identifier(field.getName());
+					String name = identifier(fieldName(field));
 					yield locals.containsValue(name) ? plain(field.getDeclaringClass()) + "." + name : field(field, null);
 				}
 				case FieldAccess n -> field(n.resolveFieldBinding(), n.getExpression() instanceof ThisExpression t && t.getQualifier() == null ? "this" : atom(n.getExpression()));
@@ -1868,9 +1930,9 @@ public final class Translator {
 		private String field(IVariableBinding field, String target) {
 			ITypeBinding declaring = field.getDeclaringClass();
 			if (declaring == null) return target + ".Length";
-			String name = identifier(field.getName());
+			String name = identifier(fieldName(field));
 			if (Modifier.isStatic(field.getModifiers())) {
-				if (target == null && !declaring.isInterface() && !isGeneric(declaring))
+				if (target == null && !declaring.isInterface() && !isGeneric(declaring) && (name.equals(field.getName()) || !locals.containsValue(name)))
 					for (Scope at = scope; at != null; at = at.parent) if (at.type.getErasure().isEqualTo(declaring.getErasure())) return name;
 				return plain(declaring) + "." + name;
 			}
