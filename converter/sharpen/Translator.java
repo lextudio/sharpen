@@ -67,6 +67,9 @@ public final class Translator {
 	private final Map<String, Integer> ordinals = new HashMap<>();
 	private final Map<String, Set<String>> namespaces = new HashMap<>();
 	private final Set<String> missing = new TreeSet<>();
+	private final Set<String> takenValue = new HashSet<>();
+	private final Map<String, Properties.Effects> effects = new HashMap<>();
+	private Properties properties;
 	/** Inner classes that the constructor of their base calls, with what it calls of them. */
 	private final Map<String, String> early = new HashMap<>();
 
@@ -249,6 +252,13 @@ public final class Translator {
 					return add(node.resolveBinding());
 				}
 
+				@Override
+				public boolean visit(MethodDeclaration node) {
+					effects.put(node.resolveBinding().getMethodDeclaration().getKey(), Properties.effects(node));
+					if (node.getName().getIdentifier().startsWith("set") && node.parameters().size() == 1 && takesValue(node)) takenValue.add(node.resolveBinding().getKey());
+					return true;
+				}
+
 				private boolean add(ITypeBinding type) {
 					types.add(type);
 					Collections.addAll(methods, type.getDeclaredMethods());
@@ -256,6 +266,7 @@ public final class Translator {
 				}
 			});
 		}
+		properties = new Properties(types, takenValue, effects);
 		for (ITypeBinding type : types) {
 			int own = type.isAnonymous() || type.isLocal() ? INTERNAL : Math.max(INTERNAL, visibility(type.getModifiers(), isInInterface(type)));
 			typeVisibility.put(type.getKey(), own == PROTECTED && type.getDeclaringClass() != null && isGeneric(type.getDeclaringClass()) ? PUBLIC : own);
@@ -301,6 +312,23 @@ public final class Translator {
 				}
 			}
 		}
+	}
+
+	/** Whether the body uses something else than the parameter by the name "value". */
+	private static boolean takesValue(MethodDeclaration node) {
+		if (node.getBody() == null) return false;
+		IVariableBinding parameter = ((SingleVariableDeclaration) node.parameters().getFirst()).resolveBinding();
+		boolean[] takes = {false};
+		node.getBody().accept(new ASTVisitor() {
+			@Override
+			public boolean visit(SimpleName name) {
+				ASTNode at = name.getParent();
+				boolean qualified = at instanceof FieldAccess f && f.getName() == name || at instanceof QualifiedName q && q.getName() == name;
+				if (name.getIdentifier().equals("value") && !qualified && !(name.resolveBinding() instanceof IVariableBinding v && v.getKey().equals(parameter.getKey()))) takes[0] = true;
+				return true;
+			}
+		});
+		return takes[0];
 	}
 
 	private int seen(ITypeBinding type) {
@@ -427,6 +455,8 @@ public final class Translator {
 		if (isObjectMethod(method, "equals", 1)) return "Equals";
 		if (isObjectMethod(method, "hashCode", 0)) return "GetHashCode";
 		if (isObjectMethod(method, "toString", 0)) return "ToString";
+		Properties.Property property = properties.getter(method) != null ? properties.getter(method) : properties.setter(method);
+		if (property != null) return property.name();
 		return methodNames.getOrDefault(root(method), pascal(method.getName()));
 	}
 
@@ -443,6 +473,8 @@ public final class Translator {
 		ASTNode node;
 		final List<IVariableBinding> captured = new ArrayList<>();
 		final List<String> members = new ArrayList<>(), shared = new ArrayList<>();
+		/** By name: the declaration, the get accessor and the set accessor. */
+		final Map<String, String[]> accessors = new LinkedHashMap<>();
 		/** Runs before the body of each constructor. */
 		final StringBuilder init = new StringBuilder(), forStatic = new StringBuilder();
 		boolean inOrder;
@@ -741,6 +773,8 @@ public final class Translator {
 			List<String> of = new ArrayList<>(types);
 			if (!result.equals("void")) of.add(result);
 			String function = "System." + (result.equals("void") ? "Action" : "Func") + (of.isEmpty() ? "" : "<" + String.join(", ", of) + ">");
+			if (properties.getter(method) != null)
+				return visible + "sealed class " + name + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + " => body();\n}\n";
 			return visible + "sealed class " + name + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + methodParameters(method, false) + list + methodParameters(method, true) + " {\n\t\t"
 					+ (result.equals("void") ? "" : "return ") + "body(" + names + ");\n\t}\n}\n";
 		}
@@ -807,6 +841,8 @@ public final class Translator {
 			}
 			scope.isStatic = false;
 			bridges(type);
+			for (int i = 0; i < scope.members.size(); i++)
+				if (scope.members.get(i).startsWith("\0")) scope.members.set(i, property(scope.accessors.get(scope.members.get(i).substring(1))));
 			if (!forStatic.isEmpty()) (isGeneric(type) ? scope.shared : scope.members).add("static " + name + "() {\n" + indent(forStatic.toString()) + "}\n");
 			List<String> made = new ArrayList<>();
 			if (!type.isInterface() && !type.isAnonymous()) {
@@ -820,6 +856,14 @@ public final class Translator {
 			if (scope.hasOuter) scope.members.add("internal readonly " + outerType(scope) + " outer_;\n");
 			comments(from, end);
 			return indent(String.join("\n", scope.members));
+		}
+
+		/** A property of its declaration and accessors, as short as they allow. */
+		private String property(String[] parts) {
+			String get = parts[1], set = parts[2];
+			if (set == null && get.matches("get \\{\n\treturn [^\n]*;\n\\}")) return parts[0] + " => " + get.substring("get {\n\treturn ".length(), get.length() - 2) + "\n";
+			if (get.equals("get;") && (set == null || set.equals("set;"))) return parts[0] + " { get;" + (set == null ? "" : " set;") + " }\n";
+			return parts[0] + " {\n" + indent(get + "\n" + (set == null ? "" : set + "\n")) + "}\n";
 		}
 
 		private String outerType(Scope of) {
@@ -1021,7 +1065,13 @@ public final class Translator {
 				return;
 			}
 			for (IMethodBinding stub : stubs(type)) {
+				if (properties.setter(stub) != null) continue;
 				List<String> names = new ArrayList<>();
+				Properties.Property property = properties.getter(stub);
+				if (property != null) {
+					scope.members.add("public abstract " + type(stub.getReturnType()) + " " + property.name() + (property.settable() ? " { get; set; }\n" : " { get; }\n"));
+					continue;
+				}
 				scope.members.add("public abstract " + type(stub.getReturnType()) + " " + methodName(stub) + methodParameters(stub, false) + signature(stub, names) + methodParameters(stub, true) + ";\n");
 			}
 			for (ITypeBinding base : newInterfaces(type))
@@ -1034,8 +1084,16 @@ public final class Translator {
 
 		private void bridge(IMethodBinding method, ITypeBinding base) {
 			if (method.getName().equals("close") && !isOurs(base) && !qualified(base).equals("java.lang.AutoCloseable")) return;
+			if (properties.setter(method) != null) return;
 			List<String> names = new ArrayList<>();
 			String signature = signature(method, names);
+			Properties.Property property = properties.getter(method);
+			if (property != null) {
+				String name = property.name(), of = type(method.getReturnType()) + " " + type(base) + "." + name;
+				String bridge = of + (property.settable() ? " {\n\tget => " + name + ";\n\tset => " + name + " = value;\n}\n" : " => " + name + ";\n");
+				if (!scope.members.contains(bridge)) scope.members.add(bridge);
+				return;
+			}
 			String text = type(method.getReturnType()) + " " + type(base) + "." + methodName(method) + methodParameters(method, false) + signature + " {\n\t" + (type(method.getReturnType()).equals("void") ? "" : "return ") + methodName(method) + "("
 					+ String.join(", ", names) + ");\n}\n";
 			if (!scope.members.contains(text)) scope.members.add(text);
@@ -1053,6 +1111,8 @@ public final class Translator {
 					for (ITypeBinding base : allInterfaces(type)) for (IMethodBinding other : base.getDeclaredMethods()) if (overrides(binding, other) && type(binding.getReturnType()).equals(type(other.getReturnType()))) return;
 			}
 			method = node;
+			Properties.Property setting = properties.setter(binding);
+			if (setting != null) locals.put(((SingleVariableDeclaration) node.parameters().getFirst()).resolveBinding().getKey(), "value");
 			names(node);
 			returns = binding.getReturnType();
 			IMethodBinding over = isStatic || type.isInterface() || Modifier.isPrivate(modifiers) ? null : isOfObject(binding) ? binding : overridden(binding);
@@ -1071,6 +1131,18 @@ public final class Translator {
 			String visible = type.isInterface() ? Modifier.isPrivate(modifiers) ? "private " : isStatic ? "public " : "" : (level == PROTECTED && isOfOther(binding) ? "protected" : VISIBILITY[level]) + " ";
 			if (isException(type) && isObjectMethod(binding, "getMessage", 0)) {
 				scope.members.add(comment + "public override string Message {\n\tget {\n" + indent(indent(text)) + "\t}\n}\n");
+				return;
+			}
+			if (setting != null || properties.getter(binding) != null) {
+				String name = methodName(binding);
+				String[] parts = scope.accessors.computeIfAbsent(name, _ -> {
+					scope.members.add("\0" + name);
+					return new String[3];
+				});
+				String accessor = setting == null ? "get" : "set";
+				if (setting == null) parts[0] = comment + marks(node) + visible + kind + type(binding.getReturnType()) + " " + name;
+				parts[setting == null ? 1 : 2] = (setting == null ? "" : comment) + accessor + (text == null ? ";" : " {\n" + indent(text) + "}");
+				method = null;
 				return;
 			}
 			String head = comment + marks(node) + visible + kind + type(binding.getReturnType()) + " " + methodName(binding) + methodParameters(binding, false) + "(" + String.join(", ", declared(node)) + ")" + (over == null ? methodParameters(binding, true) : "");
@@ -1612,7 +1684,10 @@ public final class Translator {
 
 		/** An expression whose value is not used. */
 		private String effect(Expression node) {
-			return node instanceof ParenthesizedExpression in ? effect(in.getExpression()) : plain(node);
+			if (node instanceof ParenthesizedExpression in) return effect(in.getExpression());
+			// A property alone is no statement of C#.
+			IMethodBinding called = node instanceof MethodInvocation m ? m.resolveMethodBinding() : node instanceof SuperMethodInvocation s ? s.resolveMethodBinding() : null;
+			return (called != null && properties.getter(called) != null ? "_ = " : "") + plain(node);
 		}
 
 		private String plain(Expression node) {
@@ -2031,6 +2106,8 @@ public final class Translator {
 		private String call(IMethodBinding method, String target, ITypeBinding type, List<String> arguments) {
 			ITypeBinding declaring = method.getDeclaringClass();
 			String of = qualified(declaring), name = methodName(method), list = "(" + String.join(", ", arguments) + ")";
+			// What follows the receiver.
+			String member = properties.getter(method) != null ? name : properties.setter(method) != null ? name + " = " + arguments.getFirst() : name + generic(method) + list;
 			if (Modifier.isStatic(method.getModifiers())) {
 				boolean isOwn = !declaring.isInterface() && !isGeneric(declaring) && scope.type.getErasure().isEqualTo(declaring.getErasure());
 				return (isOwn ? "" : plain(declaring) + ".") + name + generic(method) + list;
@@ -2050,6 +2127,7 @@ public final class Translator {
 			}
 			String receiver = target == null ? path(declaring, Modifier.isPrivate(method.getModifiers())) : target;
 			String object = target == null ? receiver.isEmpty() ? "this" : receiver.substring(0, receiver.length() - 1) : target.equals("base") ? "this" : target;
+			if (of.equals("java.lang.Enum") && method.getName().equals("name") && properties.has(type != null ? type : scope.type, "Name")) return "((Sharpen.Enum)" + object + ").Name()";
 			boolean isThrowable = "Throwables".equals(HELPERS.get(of)) || isException(declaring) && isOfObject(method);
 			if (isThrowable && (method.getName().equals("getMessage") || method.getName().equals("getLocalizedMessage"))) return (target == null ? receiver : target + ".") + "Message";
 			if (isException(declaring) && isObjectMethod(method, "getMessage", 0)) return (target == null ? receiver : target + ".") + "Message";
@@ -2081,8 +2159,8 @@ public final class Translator {
 			if (helper != null) return top("Sharpen", helper, false) + "." + (name.equals("ToString") ? "ToText" : name.equals("GetHashCode") ? "HashCode" : name) + "(" + String.join(", ", concat(object, arguments)) + ")";
 			// C# finds a default method only through the interface.
 			ITypeBinding seen = target == null ? receiver.isEmpty() ? scope.type : null : type;
-			if (Modifier.isDefault(method.getModifiers()) && seen != null && !seen.isInterface() && !seen.isTypeVariable() && !target(target)) return "((" + type(declaring) + ")" + object + ")." + name + generic(method) + list;
-			return (target == null ? receiver : target + ".") + name + generic(method) + list;
+			if (Modifier.isDefault(method.getModifiers()) && seen != null && !seen.isInterface() && !seen.isTypeVariable() && !target(target)) return "((" + type(declaring) + ")" + object + ")." + member;
+			return (target == null ? receiver : target + ".") + member;
 		}
 
 		private static boolean target(String target) {
@@ -2133,6 +2211,7 @@ public final class Translator {
 			} else {
 				body = call(method, names.getFirst(), given[0].isCapture() || given[0].isTypeVariable() ? method.getDeclaringClass() : given[0], passed(names, given, method, 1));
 			}
+			if (function.getReturnType().getName().equals("void") && method != null && properties.getter(method) != null) body = "_ = " + body;
 			return "(" + String.join(", ", names) + ") => " + body;
 		}
 

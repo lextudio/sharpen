@@ -73,6 +73,27 @@ Convert-Java $java $classes @{ 'org.eclipse.jgit' = 'NGit'; 'org.apache.sshd' = 
 The sources of the lower library are needed although they are not written: overridden names, visibility and variance are decided over all files
 together. Convert them at the same commit and with the same patch as the assembly that the result is compiled against.
 
+## Properties instead of getters and setters
+
+By default the C# keeps Java's shape, `session.GetUsername()` and `channel.SetOut(stream)`. The sixth argument of `Convert-Java` names Java
+packages whose getters and setters become properties, `session.Username` and `channel.Out = stream`:
+
+```powershell
+Convert-Java $java $classes @{ 'org.apache.sshd' = 'SshdSharp' } $target @() 'org.apache.sshd'
+```
+
+SshdSharp is converted this way. What becomes a property is decided as follows, in `converter/sharpen/Properties.java`:
+
+- `getX()`, and `isX()` of a `boolean`, become `X` and `IsX`, together with everything that they override or implement.
+- `setX(v)` becomes the other accessor where it is declared in the same types, with the same modifiers and the type of the getter. Otherwise it
+  stays a method.
+- A getter stays a method if it changes something (`getByte()` of a buffer), if its name is taken (by a field, a nested type, another method or a
+  member of `object`), or if one of its declarations is outside the named packages, as `isOpen()` of `java.nio.channels.Channel`.
+
+Only declarations in the named packages count. A library on top of the converted one must therefore be converted with the same packages named,
+so that its calls and overrides match; what it declares itself stays as it was. Turning this on changes the public interface of the library:
+code that uses it has to be adapted, and a published package needs a new version.
+
 ## Replacing an existing C# library
 
 When the result has to take the place of a C# library that people already use (as with [Bouncy Castle](https://github.com/lextudio/bc-csharp/tree/generated)),

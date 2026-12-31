@@ -62,7 +62,7 @@ $classes is a folder with the compiled classes of what the files use besides Jav
 @{ 'org.eclipse.jgit' = 'NGit' }. With $only, just the packages that it names are written; the other files are those of libraries that were
 converted before, whose sources have to be there because they decide names.
 #>
-function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only) {
+function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [string[]]$properties) {
     $work = "$PSScriptRoot/work"
     $parser = (Get-Jars ([IO.File]::ReadAllText("$PSScriptRoot/jars.json") | ConvertFrom-Json) "$work/jars") -join [IO.Path]::PathSeparator
     Invoke-Javac "$PSScriptRoot/sharpen" "$work/converter" $parser
@@ -71,7 +71,7 @@ function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [strin
     Invoke-Program java '-Xmx6g' '-cp' $converter sharpen.Desugar $java $classes
     Invoke-Javac $java "$work/checked" $classes
     Clear-Folder $target
-    Invoke-Program java '-Xmx8g' "-Droots=$($roots.GetEnumerator().ForEach({ "$($_.Key)=$($_.Value)" }) -join ',')" "-Donly=$($only -join ',')" '-cp' $converter sharpen.Translator $java $target $classes
+    Invoke-Program java '-Xmx8g' "-Droots=$($roots.GetEnumerator().ForEach({ "$($_.Key)=$($_.Value)" }) -join ',')" "-Donly=$($only -join ',')" "-Dproperties=$($properties -join ',')" '-cp' $converter sharpen.Translator $java $target $classes
 }
 
 <# Copies converted files into one folder for each namespace. #>
