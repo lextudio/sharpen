@@ -89,6 +89,7 @@ Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 | `Await` | `await` can wait for the library's futures |
 | `Constants` | Constants and enum values are named as in C#: `MaxValue` for `MAX_VALUE` |
 | `Events` | Listeners can be added as handlers of events |
+| `Interfaces` | The names of interfaces begin with `I` |
 
 Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
 new version.
@@ -131,6 +132,12 @@ repository.ListenerList.RefsChanged += change => Reload();
 
 `-=` removes what `+=` added. The interfaces stay, and each has a class `Handlers` for those who want one listener for several methods. An event is
 left out where its name is taken.
+
+### Interfaces
+
+`SessionListener` becomes `ISessionListener`, also a nested one. An interface keeps its name where the new one is a type beside it or an interface
+of .NET such as `IDisposable`. The names that the support library gives (`GetSimpleName`) are still those of Java. The files keep the names of
+the Java sources.
 
 ### Time
 

@@ -501,8 +501,8 @@ public static class Modifier {
 	public static bool IsStatic(int m) => (m & STATIC) != 0;
 	public static bool IsFinal(int m) => (m & FINAL) != 0;
 }
-/// <summary>How Java calls a field that C# calls otherwise.</summary>
-[System.AttributeUsage(System.AttributeTargets.Field)]
+/// <summary>How Java calls a field or an interface that C# calls otherwise.</summary>
+[System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Interface)]
 public sealed class JavaNameAttribute(string name) : System.Attribute {
 	public string Name => name;
 }
@@ -544,9 +544,9 @@ public class ClassLoader(System.Reflection.Assembly of = null) {
 public static class Classes {
 	private const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance;
 	private static readonly System.Collections.Concurrent.ConcurrentDictionary<System.Reflection.Assembly, ClassLoader> loaders = new();
-	public static string GetName(this System.Type t) => t.FullName;
+	public static string GetName(this System.Type t) => t.IsDefined(typeof(JavaNameAttribute), false) ? (t.IsNested ? GetName(t.DeclaringType) + "+" : t.Namespace + ".") + GetSimpleName(t) : t.FullName;
 	public static string GetCanonicalName(this System.Type t) => t.FullName.Replace('+', '.');
-	public static string GetSimpleName(this System.Type t) => t.Name.Split('`')[0];
+	public static string GetSimpleName(this System.Type t) => ((JavaNameAttribute)System.Attribute.GetCustomAttribute(t, typeof(JavaNameAttribute), false))?.Name ?? t.Name.Split('`')[0];
 	public static string ToText(this System.Type t) => "class " + t.FullName;
 	public static bool IsInstance(this System.Type t, object o) => t.IsInstanceOfType(o);
 	public static bool IsAssignableFrom(this System.Type t, System.Type other) => t.IsAssignableFrom(other);

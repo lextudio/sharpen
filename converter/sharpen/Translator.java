@@ -74,6 +74,13 @@ public final class Translator {
 	private static final boolean XML_DOCS = on("XmlDocs");
 	/** Whether constants are named as those of C# are: MaxValue rather than MAX_VALUE. */
 	private static final boolean CONSTANTS = on("Constants");
+	/** Whether the names of interfaces begin with I, as those of C# do. */
+	private static final boolean INTERFACES = on("Interfaces");
+	/** Names that .NET has for interfaces of its own, which a converted one would be mistaken for. */
+	private static final Set<String> INTERFACES_OF_NET = Set.of("IAsyncDisposable", "ICloneable", "IComparable", "IDisposable", "IEnumerable", "IEnumerator", "IEquatable",
+			"IFormattable", "IObservable", "IObserver", "IProgress", "IServiceProvider");
+	/** The top level types of the sources with their namespaces, as Java names them. */
+	private final Set<String> javaTypes = new HashSet<>();
 	/** Whether listeners can be added as handlers of events. */
 	private static final boolean EVENTS = on("Events");
 	/** Whether "await" can wait for the futures of the library. */
@@ -248,7 +255,10 @@ public final class Translator {
 			String namespace = namespace(unit.ast.getPackage().getName().getFullyQualifiedName());
 			for (String part = namespace; part.contains("."); part = part.substring(0, part.lastIndexOf('.')))
 				namespaces.computeIfAbsent(part.substring(0, part.lastIndexOf('.')), _ -> new HashSet<>()).add(part.substring(part.lastIndexOf('.') + 1));
-			for (Object type : unit.ast.types()) namespaces.computeIfAbsent(namespace, _ -> new HashSet<>()).add(((AbstractTypeDeclaration) type).getName().getIdentifier());
+			for (Object type : unit.ast.types()) {
+				namespaces.computeIfAbsent(namespace, _ -> new HashSet<>()).add(((AbstractTypeDeclaration) type).getName().getIdentifier());
+				javaTypes.add(namespace + "." + ((AbstractTypeDeclaration) type).getName().getIdentifier());
+			}
 			unit.ast.accept(new ASTVisitor() {
 				@Override
 				public boolean visit(TypeDeclaration node) {
@@ -281,6 +291,8 @@ public final class Translator {
 				}
 			});
 		}
+		for (ITypeBinding type : types)
+			if (type.getDeclaringClass() == null && !type.isAnonymous() && !type.isLocal()) namespaces.computeIfAbsent(namespace(type.getPackage().getName()), _ -> new HashSet<>()).add(typeName(type));
 		properties = new Properties(types, takenValue, effects);
 		for (ITypeBinding type : types) {
 			int own = type.isAnonymous() || type.isLocal() ? INTERNAL : Math.max(INTERNAL, visibility(type.getModifiers(), isInInterface(type)));
@@ -303,8 +315,8 @@ public final class Translator {
 			ITypeBinding type = method.getDeclaringClass();
 			String name = pascal(method.getName());
 			Set<String> taken = new HashSet<>();
-			taken.add(simple(type));
-			for (ITypeBinding nested : type.getDeclaredTypes()) taken.add(simple(nested));
+			taken.add(typeName(type));
+			for (ITypeBinding nested : type.getDeclaredTypes()) taken.add(typeName(nested));
 			for (IVariableBinding field : type.getDeclaredFields()) taken.add(field.getName());
 			// "dispose()" of Java does not mean close, as Dispose does for "using".
 			if (taken.contains(name) || name.equals("Dispose") && method.getParameterTypes().length == 0) methodNames.put(root(method), "Do" + name);
@@ -442,6 +454,18 @@ public final class Translator {
 		return KEYWORDS.contains(name) ? "@" + name : name;
 	}
 
+	/** What C# calls the type: an interface gets an I in front, unless the name is taken then. */
+	private String typeName(ITypeBinding type) {
+		ITypeBinding declaration = type.getTypeDeclaration();
+		String name = simple(declaration);
+		if (!INTERFACES || !declaration.isInterface() || declaration.isAnnotation() || !declaration.isFromSource() || declaration.isLocal()) return name;
+		String prefixed = "I" + name;
+		ITypeBinding outer = declaration.getDeclaringClass();
+		boolean taken = INTERFACES_OF_NET.contains(prefixed) || (outer == null ? javaTypes.contains(namespace(declaration.getPackage().getName()) + "." + prefixed)
+				: simple(outer).equals(prefixed) || Arrays.stream(outer.getTypeDeclaration().getDeclaredTypes()).anyMatch(nested -> simple(nested).equals(prefixed)));
+		return taken ? name : prefixed;
+	}
+
 	/** An event of C# that stands for one method of the listener that "add" takes; "remove" is null where "add" returns what removes it. */
 	private record Event(String name, IMethodBinding told, IMethodBinding add, IMethodBinding remove) {
 	}
@@ -490,13 +514,13 @@ public final class Translator {
 		}
 		if (events.isEmpty()) return events;
 		Set<String> taken = new HashSet<>();
-		taken.add(simple(type));
+		taken.add(typeName(type));
 		List<ITypeBinding> all = new ArrayList<>(allBases(type));
 		all.add(type);
 		for (ITypeBinding one : all) {
 			for (IMethodBinding method : one.getDeclaredMethods()) if (!method.isConstructor()) taken.add(methodName(method));
 			for (IVariableBinding field : one.getDeclaredFields()) taken.add(fieldName(field));
-			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(simple(nested));
+			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(typeName(nested));
 		}
 		events.removeIf(event -> !taken.add(event.name()));
 		return events;
@@ -527,12 +551,12 @@ public final class Translator {
 		all.add(type);
 		for (ITypeBinding one : all) {
 			for (IMethodBinding method : one.getDeclaredMethods()) if (!method.isConstructor()) taken.add(methodName(method.getMethodDeclaration()));
-			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(simple(nested));
+			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(typeName(nested));
 			for (IVariableBinding field : one.getDeclaredFields()) {
 				taken.add(field.getName());
 				if (one != type) taken.add(fieldName(field));
 			}
-			taken.add(simple(one));
+			taken.add(typeName(one));
 		}
 		Map<String, List<String>> wanted = new HashMap<>();
 		for (IVariableBinding field : type.getDeclaredFields()) {
@@ -781,7 +805,7 @@ public final class Translator {
 			ITypeBinding outer = type.getDeclaringClass();
 			if (outer == null) return top(declaration, suffix);
 			String before = isStaticType(declaration) ? plain(outer) : named(outer, "") + arguments(outer);
-			return before + "." + simple(declaration) + suffix;
+			return before + "." + (suffix.isEmpty() ? typeName(declaration) : simple(declaration) + suffix);
 		}
 
 		/** For static members: these of a generic class are in a class of the same name without parameters. */
@@ -794,7 +818,7 @@ public final class Translator {
 		}
 
 		private String top(ITypeBinding type, String suffix) {
-			return top(namespace(type.getPackage().getName()), simple(type) + suffix, isGeneric(type));
+			return top(namespace(type.getPackage().getName()), suffix.isEmpty() ? typeName(type) : simple(type) + suffix, isGeneric(type));
 		}
 
 		private String top(String in, String name, boolean generic) {
@@ -802,7 +826,7 @@ public final class Translator {
 			boolean hidden = !in.equals(namespace) && namespaces.getOrDefault(namespace, Set.of()).contains(name);
 			for (Scope at = scope; at != null && !hidden; at = at.parent) {
 				if (at.memberNames == null) names(at);
-				hidden = (at.memberNames.contains(name) || at.typeNames.contains(name)) && !(simple(at.type).equals(name) && in.equals(namespace));
+				hidden = (at.memberNames.contains(name) || at.typeNames.contains(name)) && !(typeName(at.type).equals(name) && in.equals(namespace));
 			}
 			if (hidden) return "global::" + full;
 			if (in.equals(namespace)) return name;
@@ -819,7 +843,7 @@ public final class Translator {
 			for (ITypeBinding type : all) {
 				for (IMethodBinding method : type.getDeclaredMethods()) if (!method.isConstructor()) of.memberNames.add(methodName(method));
 				for (IVariableBinding field : type.getDeclaredFields()) of.memberNames.add(fieldName(field));
-				for (ITypeBinding nested : type.getDeclaredTypes()) of.typeNames.add(simple(nested));
+				for (ITypeBinding nested : type.getDeclaredTypes()) of.typeNames.add(typeName(nested));
 				for (Event event : events(type)) of.memberNames.add(event.name());
 			}
 		}
@@ -901,7 +925,7 @@ public final class Translator {
 			if (type.isLocal()) own.captured.addAll(localCaptures.get(type.getKey()));
 			scope = own;
 			MethodDeclaration savedMethod = method;
-			String name = type.isLocal() ? localClasses.get(type.getKey()) : simple(type);
+			String name = type.isLocal() ? localClasses.get(type.getKey()) : typeName(type);
 			List<BodyDeclaration> body = new ArrayList<>(node.bodyDeclarations());
 			int from = node.getName().getStartPosition();
 			if (node instanceof EnumDeclaration declaration) {
@@ -934,6 +958,7 @@ public final class Translator {
 			String[] head = beforeBase(type, name, bases(type), text);
 			text = head[2];
 			StringBuilder all = new StringBuilder(comment);
+			if (!name.equals(type.isLocal() ? name : simple(type))) all.append("[Sharpen.JavaName(\"" + simple(type) + "\")]\n");
 			all.append(visible + kind + name + (isInterface ? variant(type) : parameters(type.getTypeParameters())) + head[0] + head[1] + constraints(type.getTypeParameters()) + " {\n" + text + "}\n");
 			List<String> shared = own.shared;
 			scope = own.parent;
@@ -986,7 +1011,7 @@ public final class Translator {
 						result = type(verify.getReturnType());
 						take = "future => future." + methodName(verify) + "()";
 					}
-					String lambda = type(listener.getTypeDeclaration().getErasure()).replaceAll("<.*", "") + "Lambda<" + future + ">";
+					String lambda = named(listener.getTypeDeclaration().getErasure(), "Lambda") + "<" + future + ">";
 					return "\n/// <summary>Waits until the future is done" + (itself ? "." : ", and throws if it has failed.") + "</summary>\npublic " + (itself ? "" : "new ")
 							+ "System.Runtime.CompilerServices.TaskAwaiter<" + result + "> GetAwaiter() => Sharpen.Awaiting.Of<" + future + ", " + result + ">(done => " + methodName(add) + "(new " + lambda + "(done)), " + take + ");\n";
 				}
@@ -1040,8 +1065,8 @@ public final class Translator {
 			if (!result.equals("void")) of.add(result);
 			String function = "System." + (result.equals("void") ? "Action" : "Func") + (of.isEmpty() ? "" : "<" + String.join(", ", of) + ">");
 			if (properties.getter(method) != null)
-				return visible + "sealed class " + name + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + " => body();\n}\n";
-			return visible + "sealed class " + name + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + methodParameters(method, false) + list + methodParameters(method, true) + " {\n\t\t"
+				return visible + "sealed class " + simple(type) + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + " => body();\n}\n";
+			return visible + "sealed class " + simple(type) + "Lambda" + generic + "(" + function + " body) : " + name + generic + constraints(type.getTypeParameters()) + " {\n\tpublic " + result + " " + methodName(method) + methodParameters(method, false) + list + methodParameters(method, true) + " {\n\t\t"
 					+ (result.equals("void") ? "" : "return ") + "body(" + names + ");\n\t}\n}\n";
 		}
 
