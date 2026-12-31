@@ -30,6 +30,12 @@ public sealed class Duration : TemporalAmount, Comparable<Duration> {
 		return n < 0 ? new((long)s - 1, (int)n + 1000000000) : new((long)s, (int)n);
 	}
 	private System.Int128 All => (System.Int128)seconds * 1000000000 + nanos;
+	/// <summary>Nanoseconds below the tick of .NET are cut off; what .NET cannot hold, as "forever", is its longest time.</summary>
+	public static implicit operator System.TimeSpan(Duration of) {
+		System.ArgumentNullException.ThrowIfNull(of);
+		return new((long)System.Int128.Clamp(of.All / 100, long.MinValue, long.MaxValue));
+	}
+	public static implicit operator Duration(System.TimeSpan of) => Of((System.Int128)of.Ticks * 100);
 	public static Duration OfNanos(long n) => Of(n);
 	public static Duration OfMillis(long n) => Of((System.Int128)n * 1000000);
 	public static Duration OfSeconds(long n) => new(n, 0);
@@ -69,6 +75,12 @@ public sealed class Instant : Temporal, Comparable<Instant> {
 	private static Instant Of(System.Int128 all) => Duration.Of(all) is var d ? new(d.seconds, d.nanos) : null;
 	internal static Instant Of(System.DateTime t) => Of((System.Int128)(t.Ticks - System.DateTime.UnixEpoch.Ticks) * 100);
 	internal System.DateTime ToNet() => seconds > 253402300799 ? System.DateTime.SpecifyKind(System.DateTime.MaxValue, System.DateTimeKind.Utc) : seconds < -62135596800 ? System.DateTime.SpecifyKind(System.DateTime.MinValue, System.DateTimeKind.Utc) : System.DateTime.UnixEpoch.AddTicks(seconds * 10000000 + nanos / 100);
+	/// <summary>In UTC. Nanoseconds below the tick of .NET are cut off; a time outside of what .NET holds is its first or last one.</summary>
+	public static implicit operator System.DateTimeOffset(Instant of) {
+		System.ArgumentNullException.ThrowIfNull(of);
+		return new(of.ToNet());
+	}
+	public static implicit operator Instant(System.DateTimeOffset of) => Of(of.UtcDateTime);
 	public static Instant Now() => Of(System.DateTime.UtcNow);
 	public static Instant OfEpochMilli(long n) => Of((System.Int128)n * 1000000);
 	public static Instant OfEpochSecond(long n) => new(n, 0);

@@ -110,6 +110,12 @@ The collections of the support library are those of .NET too: a `java.util.Colle
 an `IDictionary<K, V>`, each with its read-only form, so they take `Count`, an index and LINQ. As .NET asks of a dictionary, `map[key]` throws for a
 key that is not there, where `map.Get(key)` gives null. A `Set` is not an `ISet<T>`. This is part of the support library and has no switch.
 
+### Time
+
+`java.time.Duration` and `Instant` of the support library convert implicitly to and from `TimeSpan` and `DateTimeOffset`, so that
+`Verify(TimeSpan.FromSeconds(10))` works. What .NET cannot hold is cut off: nanoseconds below its tick, and times beyond its range. This is part of
+the support library and has no switch.
+
 ### Await
 
 A future that is an interface `F<T>` with `addListener(L<T>)`, where `L` is a functional interface that is told the `T`, can be awaited. Where an
