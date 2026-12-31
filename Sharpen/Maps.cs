@@ -3,7 +3,63 @@ using Net = System.Collections.Generic;
 
 namespace Sharpen;
 
-public interface Map<K, V> {
+/// <summary>A map of Java, which .NET takes as a dictionary.</summary>
+public interface Map<K, V> : Net.IDictionary<K, V>, Net.IReadOnlyDictionary<K, V> {
+	new int Count => Size();
+	new V this[K key] {
+		get => ContainsKey((object)key) ? Get((object)key) : throw new Net.KeyNotFoundException();
+		set => Put(key, value);
+	}
+	int Net.ICollection<Net.KeyValuePair<K, V>>.Count => Size();
+	int Net.IReadOnlyCollection<Net.KeyValuePair<K, V>>.Count => Size();
+	bool Net.ICollection<Net.KeyValuePair<K, V>>.IsReadOnly => false;
+	Net.ICollection<K> Net.IDictionary<K, V>.Keys => KeySet();
+	Net.IEnumerable<K> Net.IReadOnlyDictionary<K, V>.Keys => KeySet();
+	Net.ICollection<V> Net.IDictionary<K, V>.Values => Values();
+	Net.IEnumerable<V> Net.IReadOnlyDictionary<K, V>.Values => Values();
+	V Net.IDictionary<K, V>.this[K key] {
+		get => ContainsKey((object)key) ? Get((object)key) : throw new Net.KeyNotFoundException();
+		set => Put(key, value);
+	}
+	V Net.IReadOnlyDictionary<K, V>.this[K key] => ContainsKey((object)key) ? Get((object)key) : throw new Net.KeyNotFoundException();
+	bool Net.IDictionary<K, V>.ContainsKey(K key) => ContainsKey((object)key);
+	bool Net.IReadOnlyDictionary<K, V>.ContainsKey(K key) => ContainsKey((object)key);
+	bool Net.IDictionary<K, V>.TryGetValue(K key, out V value) {
+		bool found = ContainsKey((object)key);
+		value = found ? Get((object)key) : default;
+		return found;
+	}
+	bool Net.IReadOnlyDictionary<K, V>.TryGetValue(K key, out V value) {
+		bool found = ContainsKey((object)key);
+		value = found ? Get((object)key) : default;
+		return found;
+	}
+	void Net.IDictionary<K, V>.Add(K key, V value) {
+		if (ContainsKey((object)key)) throw new System.ArgumentException("The key is there already.");
+		Put(key, value);
+	}
+	bool Net.IDictionary<K, V>.Remove(K key) {
+		if (!ContainsKey((object)key)) return false;
+		Remove((object)key);
+		return true;
+	}
+	void Net.ICollection<Net.KeyValuePair<K, V>>.Add(Net.KeyValuePair<K, V> item) => ((Net.IDictionary<K, V>)this).Add(item.Key, item.Value);
+	bool Net.ICollection<Net.KeyValuePair<K, V>>.Contains(Net.KeyValuePair<K, V> item) => ContainsKey((object)item.Key) && object.Equals(Get((object)item.Key), item.Value);
+	bool Net.ICollection<Net.KeyValuePair<K, V>>.Remove(Net.KeyValuePair<K, V> item) => Remove((object)item.Key, (object)item.Value);
+	void Net.ICollection<Net.KeyValuePair<K, V>>.Clear() => Clear();
+	void Net.ICollection<Net.KeyValuePair<K, V>>.CopyTo(Net.KeyValuePair<K, V>[] array, int index) {
+		System.ArgumentNullException.ThrowIfNull(array);
+		System.ArgumentOutOfRangeException.ThrowIfNegative(index);
+		if (array.Length - index < Size()) throw new System.ArgumentException("The array is too small.");
+		foreach (Net.KeyValuePair<K, V> item in this) {
+			if (index >= array.Length) break;
+			array[index++] = item;
+		}
+	}
+	Net.IEnumerator<Net.KeyValuePair<K, V>> Net.IEnumerable<Net.KeyValuePair<K, V>>.GetEnumerator() {
+		foreach (Map.Entry<K, V> e in EntrySet()) yield return new(e.GetKey(), e.GetValue());
+	}
+	System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((Net.IEnumerable<Net.KeyValuePair<K, V>>)this).GetEnumerator();
 	int Size();
 	bool IsEmpty();
 	bool ContainsKey(object key);
@@ -34,6 +90,11 @@ public interface ConcurrentMap<K, V> : Map<K, V> { }
 
 public abstract class AbstractMap<K, V> : Map<K, V> {
 	public abstract Set<Map.Entry<K, V>> EntrySet();
+	public int Count => Size();
+	public V this[K key] {
+		get => ContainsKey(key) ? Get(key) : throw new Net.KeyNotFoundException();
+		set => Put(key, value);
+	}
 	public virtual int Size() => EntrySet().Size();
 	public virtual bool IsEmpty() => Size() == 0;
 	private Map.Entry<K, V> Find(object key) {

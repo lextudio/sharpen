@@ -104,6 +104,12 @@ library, its project needs `<GenerateDocumentationFile>true</GenerateDocumentati
 `new StreamReader(channel.GetInvertedOut())` work. The streams stay those of Java inside, where the end of a stream is -1 and not 0. This is part
 of the support library and has no switch: it changes nothing for code that does not use it.
 
+### Collections
+
+The collections of the support library are those of .NET too: a `java.util.Collection` is an `ICollection<T>`, a `List` an `IList<T>` and a `Map`
+an `IDictionary<K, V>`, each with its read-only form, so they take `Count`, an index and LINQ. As .NET asks of a dictionary, `map[key]` throws for a
+key that is not there, where `map.Get(key)` gives null. A `Set` is not an `ISet<T>`. This is part of the support library and has no switch.
+
 ### Await
 
 A future that is an interface `F<T>` with `addListener(L<T>)`, where `L` is a functional interface that is told the `T`, can be awaited. Where an

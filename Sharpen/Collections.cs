@@ -75,7 +75,27 @@ internal sealed class EnumeratorIterator<E>(Net.IEnumerable<E> all) : Iterator<E
 
 public interface Enumeration<E> { bool HasMoreElements(); E NextElement(); }
 
-public interface Collection<E> : Iterable<E> {
+/// <summary>A collection of Java, which .NET takes as one of its own.</summary>
+public interface Collection<E> : Iterable<E>, Net.ICollection<E>, Net.IReadOnlyCollection<E> {
+	// Without a member of its own, .Count would be the one of either interface and so neither.
+	new int Count => Size();
+	int Net.ICollection<E>.Count => Size();
+	int Net.IReadOnlyCollection<E>.Count => Size();
+	bool Net.ICollection<E>.IsReadOnly => false;
+	void Net.ICollection<E>.Add(E item) => Add(item);
+	bool Net.ICollection<E>.Contains(E item) => Contains((object)item);
+	bool Net.ICollection<E>.Remove(E item) => Remove((object)item);
+	void Net.ICollection<E>.Clear() => Clear();
+	void Net.ICollection<E>.CopyTo(E[] array, int index) {
+		System.ArgumentNullException.ThrowIfNull(array);
+		System.ArgumentOutOfRangeException.ThrowIfNegative(index);
+		if (array.Length - index < Size()) throw new System.ArgumentException("The array is too small.");
+		foreach (E item in this) {
+			if (index >= array.Length) break; // It has grown meanwhile.
+			array[index++] = item;
+		}
+	}
+
 	int Size();
 	bool IsEmpty();
 	bool Contains(object o);
@@ -97,6 +117,7 @@ public interface Collection<E> : Iterable<E> {
 public abstract class AbstractCollection<E> : Collection<E> {
 	public abstract Iterator<E> Iterator();
 	public abstract int Size();
+	public int Count => Size();
 	public virtual bool IsEmpty() => Size() == 0;
 
 	public virtual bool Contains(object o) {
@@ -165,7 +186,20 @@ public abstract class AbstractCollection<E> : Collection<E> {
 	public override string ToString() => "[" + string.Join(", ", this.Select(e => ReferenceEquals(e, this) ? "(this Collection)" : Strings.Of(e))) + "]";
 }
 
-public interface List<E> : Collection<E> {
+public interface List<E> : Collection<E>, Net.IList<E>, Net.IReadOnlyList<E> {
+	new E this[int index] {
+		get => Get(index);
+		set => Set(index, value);
+	}
+	E Net.IReadOnlyList<E>.this[int index] => Get(index);
+	E Net.IList<E>.this[int index] {
+		get => Get(index);
+		set => Set(index, value);
+	}
+	int Net.IList<E>.IndexOf(E item) => IndexOf((object)item);
+	void Net.IList<E>.Insert(int index, E item) => Add(index, item);
+	void Net.IList<E>.RemoveAt(int index) => Remove(index);
+
 	E Get(int index);
 	E Set(int index, E e);
 	void Add(int index, E e);
@@ -187,6 +221,10 @@ public static class List {
 public abstract class AbstractList<E> : AbstractCollection<E>, List<E> {
 	protected internal int modCount;
 
+	public E this[int index] {
+		get => Get(index);
+		set => Set(index, value);
+	}
 	public abstract E Get(int index);
 	public virtual E Set(int index, E e) => throw new System.NotSupportedException();
 	public virtual void Add(int index, E e) => throw new System.NotSupportedException();
