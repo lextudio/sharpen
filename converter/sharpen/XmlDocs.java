@@ -26,6 +26,8 @@ final class XmlDocs {
 
 	/** The lines of the documentation, each with "///", or "" if the comment says nothing that C# takes. */
 	static String render(String comment, Member member) {
+		// "/**/" counts as Javadoc and holds nothing.
+		if (comment.length() < 5) return "";
 		String text = comment.substring(3, comment.length() - 2).lines().map(l -> l.replaceFirst("^\\s*\\*(?!\\*) ?", "")).reduce("", (a, l) -> a + l.stripTrailing() + "\n");
 		return new XmlDocs(member).document(text.strip());
 	}
