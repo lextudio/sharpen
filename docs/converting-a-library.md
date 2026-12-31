@@ -73,14 +73,34 @@ Convert-Java $java $classes @{ 'org.eclipse.jgit' = 'NGit'; 'org.apache.sshd' = 
 The sources of the lower library are needed although they are not written: overridden names, visibility and variance are decided over all files
 together. Convert them at the same commit and with the same patch as the assembly that the result is compiled against.
 
-## Properties instead of getters and setters
+## C# instead of Java's ways
 
-The getters and setters of the converted packages become properties: `session.getUsername()` is `session.Username`, and `channel.setOut(stream)`
-is `channel.Out = stream`. To keep Java's shape, pass an empty sixth argument to `Convert-Java`:
+Where C# does something in another way than Java, the converter can write it as C# would. Each such style has a switch of its own, the sixth
+argument of `Convert-Java`, and is on unless that says otherwise:
 
 ```powershell
-Convert-Java $java $classes $roots $target @() @()
+Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 ```
+
+| Style | What it does |
+|---|---|
+| `Properties` | getters and setters become properties |
+| `XmlDocs` | Javadoc becomes the XML documentation that editors show |
+
+Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
+new version.
+
+### XmlDocs
+
+The documentation of types and members is written as `///` comments; `{@link}`, `@param`, `@return`, `@throws` and `@see` become the elements of
+XML documentation, and simple HTML too. A reference to something that C# cannot name stays text. To give the documentation to users of the
+library, its project needs `<GenerateDocumentationFile>true</GenerateDocumentationFile>`; the warnings that the original text causes are CS0419
+(a link to one of several overloads), CS1573 (not every parameter is described) and CS1591 (no comment at all).
+
+### Properties
+
+The getters and setters of the converted packages become properties: `session.getUsername()` is `session.Username`, and `channel.setOut(stream)`
+is `channel.Out = stream`.
 
 What becomes a property is decided as follows, in `converter/sharpen/Properties.java`:
 

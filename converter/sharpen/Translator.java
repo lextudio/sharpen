@@ -66,6 +66,12 @@ public final class Translator {
 	private final Map<String, Integer> typeVisibility = new HashMap<>();
 	private final Map<String, Integer> ordinals = new HashMap<>();
 	private final Map<String, Set<String>> namespaces = new HashMap<>();
+	/** The exceptions of Java that documentation can point at. */
+	private static final Set<String> NAMED_EXCEPTIONS = Set.of("java.lang.Exception", "java.lang.RuntimeException", "java.lang.IllegalArgumentException", "java.lang.IllegalStateException",
+			"java.lang.UnsupportedOperationException", "java.lang.NullPointerException", "java.lang.InterruptedException", "java.lang.SecurityException", "java.io.IOException",
+			"java.io.FileNotFoundException", "java.io.EOFException");
+	/** Whether Javadoc becomes documentation of C#. */
+	private static final boolean XML_DOCS = on("XmlDocs");
 	private final Set<String> missing = new TreeSet<>();
 	private final Set<String> takenValue = new HashSet<>();
 	private final Map<String, Properties.Effects> effects = new HashMap<>();
@@ -87,6 +93,7 @@ public final class Translator {
 		ASTParser parser = ASTParser.newParser(AST.getJLSLatest());
 		Map<String, String> options = JavaCore.getOptions();
 		JavaCore.setComplianceOptions(JavaCore.VERSION_25, options);
+		options.put(JavaCore.COMPILER_DOC_COMMENT_SUPPORT, JavaCore.ENABLED);
 		parser.setCompilerOptions(options);
 		parser.setEnvironment(classPath, new String[] {source.toString()}, new String[] {"UTF-8"}, true);
 		parser.setResolveBindings(true);
@@ -437,6 +444,11 @@ public final class Translator {
 	/** The packages that are written, with those below them, when the others are in an assembly that exists already. */
 	private static final List<String> ONLY = Arrays.stream(System.getProperty("only", "").split(",")).filter(p -> !p.isEmpty()).toList();
 
+	/** The styles of C# that a conversion takes unless -Dstyle.off names them. */
+	static boolean on(String style) {
+		return !Arrays.asList(System.getProperty("style.off", "").split(",")).contains(style);
+	}
+
 	static boolean isWritten(String name) {
 		return ONLY.isEmpty() || ONLY.stream().anyMatch(p -> name.equals(p) || name.startsWith(p + "."));
 	}
@@ -537,11 +549,63 @@ public final class Translator {
 			for (Iterator<Comment> i = comments.subMap(from, true, to, false).values().iterator(); i.hasNext(); ) {
 				Comment comment = i.next();
 				String text = source.substring(comment.getStartPosition(), comment.getStartPosition() + comment.getLength());
+				i.remove();
+				if (XML_DOCS && comment instanceof Javadoc doc && doc.getParent() instanceof BodyDeclaration declaration) {
+					all.append(documentation(text, declaration));
+					continue;
+				}
 				if (text.startsWith("/**") && text.length() > 4) text = "/*" + text.substring(3);
 				all.append(text.lines().map(l -> l.strip()).map(l -> l.startsWith("*") ? " " + l : l).collect(Collectors.joining("\n"))).append("\n");
-				i.remove();
 			}
 			return all.toString();
+		}
+
+		private String documentation(String text, BodyDeclaration declaration) {
+			Map<String, IBinding> named = new HashMap<>();
+			((Javadoc) declaration.getJavadoc()).accept(new ASTVisitor(true) {
+				@Override
+				public void preVisit(ASTNode node) {
+					IBinding binding = node instanceof Name name ? name.resolveBinding() : node instanceof MethodRef ref ? ref.resolveBinding() : node instanceof MemberRef member ? member.resolveBinding() : null;
+					if (binding != null) named.putIfAbsent(source.substring(node.getStartPosition(), node.getStartPosition() + node.getLength()).replaceAll("\\s*\n\\s*\\*?\\s*", " "), binding);
+				}
+			});
+			List<String> parameters = new ArrayList<>(), typeParameters = new ArrayList<>();
+			boolean returns = false;
+			if (declaration instanceof MethodDeclaration m) {
+				for (Object p : m.parameters()) parameters.add(((SingleVariableDeclaration) p).getName().getIdentifier());
+				for (Object p : m.typeParameters()) typeParameters.add(((TypeParameter) p).getName().getIdentifier());
+				returns = !m.isConstructor() && !m.getReturnType2().toString().equals("void");
+			} else if (declaration instanceof TypeDeclaration type) {
+				for (Object p : type.typeParameters()) typeParameters.add(((TypeParameter) p).getName().getIdentifier());
+			}
+			IMethodBinding method = declaration instanceof MethodDeclaration m ? m.resolveBinding() : null;
+			boolean property = method != null && (properties.getter(method) != null || properties.setter(method) != null);
+			return XmlDocs.render(text, new XmlDocs.Member(parameters, typeParameters, returns, property, reference -> cref(named.get(reference))));
+		}
+
+		/** What a cref of C# names the thing by, or null if it is not there for those who read the documentation. */
+		private String cref(IBinding binding) {
+			ITypeBinding type = binding instanceof ITypeBinding t ? t : binding instanceof IMethodBinding m ? m.getDeclaringClass() : binding instanceof IVariableBinding v && v.isField() ? v.getDeclaringClass() : null;
+			if (type == null || type.isTypeVariable() || type.isArray() || type.isPrimitive() || type.isLocal() || type.isAnonymous() || type.isRecovered()) return null;
+			ITypeBinding declaration = type.getTypeDeclaration();
+			boolean ours = declaration.isFromSource();
+			// What Java itself has is known by another name or not at all; exceptions are the ones that documentation names.
+			if (!ours && !NAMED_EXCEPTIONS.contains(declaration.getQualifiedName())) return null;
+			if (ours && (Modifier.isPrivate(declaration.getModifiers()) || Modifier.isPrivate(binding.getModifiers()))) return null;
+			if (ours && !(binding instanceof ITypeBinding) && !Modifier.isPublic(binding.getModifiers()) && !Modifier.isProtected(binding.getModifiers()) && !declaration.isInterface()) return null;
+			String name = type(declaration.getErasure()).replaceAll("<.*?>+", "");
+			// The static members of a generic type are in a class without type parameters.
+			if (declaration.getTypeParameters().length > 0 && (binding instanceof ITypeBinding || !Modifier.isStatic(binding.getModifiers()))) name += "{" + Arrays.stream(declaration.getTypeParameters()).map(ITypeBinding::getName).collect(Collectors.joining(",")) + "}";
+			if (binding instanceof IMethodBinding method) {
+				if (!ours || method.isConstructor()) return name;
+				// What implements a method of Java's library may be known by another name there.
+				for (ITypeBinding base : allBases(declaration))
+					if (!base.getTypeDeclaration().isFromSource())
+						for (IMethodBinding other : base.getDeclaredMethods()) if (overrides(method.getMethodDeclaration(), other)) return null;
+				return name + "." + methodName(method.getMethodDeclaration());
+			}
+			if (binding instanceof IVariableBinding field) return ours ? name + "." + identifier(field.getName()) : name;
+			return name;
 		}
 
 		private RuntimeException unknown(ASTNode node) {
@@ -861,6 +925,7 @@ public final class Translator {
 		/** A property of its declaration and accessors, as short as they allow. */
 		private String property(String[] parts) {
 			String get = parts[1], set = parts[2];
+			if (parts[3] != null && !parts[0].contains("///")) parts[0] = parts[3] + parts[0];
 			if (set == null && get.matches("get \\{\n\treturn [^\n]*;\n\\}")) return parts[0] + " => " + get.substring("get {\n\treturn ".length(), get.length() - 2) + "\n";
 			if (get.equals("get;") && (set == null || set.equals("set;"))) return parts[0] + " { get;" + (set == null ? "" : " set;") + " }\n";
 			return parts[0] + " {\n" + indent(get + "\n" + (set == null ? "" : set + "\n")) + "}\n";
@@ -1137,11 +1202,13 @@ public final class Translator {
 				String name = methodName(binding);
 				String[] parts = scope.accessors.computeIfAbsent(name, _ -> {
 					scope.members.add("\0" + name);
-					return new String[3];
+					return new String[4];
 				});
 				String accessor = setting == null ? "get" : "set";
 				if (setting == null) parts[0] = comment + marks(node) + visible + kind + type(binding.getReturnType()) + " " + name;
-				parts[setting == null ? 1 : 2] = (setting == null ? "" : comment) + accessor + (text == null ? ";" : " {\n" + indent(text) + "}");
+				// Documentation belongs to the property: that of the setter only if the getter has none.
+				else parts[3] = comment.lines().filter(l -> l.startsWith("///")).map(l -> l + "\n").collect(Collectors.joining());
+				parts[setting == null ? 1 : 2] = (setting == null ? "" : comment.lines().filter(l -> !l.startsWith("///")).map(l -> l + "\n").collect(Collectors.joining())) + accessor + (text == null ? ";" : " {\n" + indent(text) + "}");
 				method = null;
 				return;
 			}
