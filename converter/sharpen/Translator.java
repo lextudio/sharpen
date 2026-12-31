@@ -81,6 +81,16 @@ public final class Translator {
 			"IFormattable", "IObservable", "IObserver", "IProgress", "IServiceProvider");
 	/** The top level types of the sources with their namespaces, as Java names them. */
 	private final Set<String> javaTypes = new HashSet<>();
+	/** Whether the groups of constants that -Denums names get enums and overloads that take them. */
+	private static final boolean ENUMS = on("Enums");
+	/** A group of constants as an enum, and the parameters that take one of them. */
+	private record EnumOfConstants(String name, String prefix, ITypeBinding constants, List<IVariableBinding> members, List<Use> uses) {
+	}
+	private record Use(IMethodBinding method, int parameter) {
+	}
+	private final List<EnumOfConstants> enums = new ArrayList<>();
+	/** The names of the parameters of each method, by its key. */
+	private final Map<String, List<String>> parameterNames = new HashMap<>();
 	/** Whether listeners can be added as handlers of events. */
 	private static final boolean EVENTS = on("Events");
 	/** Whether "await" can wait for the futures of the library. */
@@ -280,6 +290,7 @@ public final class Translator {
 				@Override
 				public boolean visit(MethodDeclaration node) {
 					effects.put(node.resolveBinding().getMethodDeclaration().getKey(), Properties.effects(node));
+					parameterNames.put(node.resolveBinding().getMethodDeclaration().getKey(), ((List<?>) node.parameters()).stream().map(o -> ((SingleVariableDeclaration) o).getName().getIdentifier()).toList());
 					if (node.getName().getIdentifier().startsWith("set") && node.parameters().size() == 1 && takesValue(node)) takenValue.add(node.resolveBinding().getKey());
 					return true;
 				}
@@ -321,6 +332,7 @@ public final class Translator {
 			// "dispose()" of Java does not mean close, as Dispose does for "using".
 			if (taken.contains(name) || name.equals("Dispose") && method.getParameterTypes().length == 0) methodNames.put(root(method), "Do" + name);
 		}
+		readEnums(types);
 		// What is seen from outside has to consist of what is seen from outside.
 		for (boolean changed = true; changed; ) {
 			changed = false;
@@ -339,6 +351,61 @@ public final class Translator {
 				}
 			}
 		}
+	}
+
+	/**
+	 * The file that -Denums names has a line for each enum: its name, "Class.PREFIX" of the constants, and what takes them, as
+	 * "Class.method:parameter" or, for constructors, "Class:parameter". "#" begins a comment.
+	 */
+	private void readEnums(List<ITypeBinding> types) {
+		String file = System.getProperty("enums", "");
+		if (!ENUMS || file.isEmpty()) return;
+		Map<String, ITypeBinding> byName = new HashMap<>();
+		for (ITypeBinding type : types) if (!type.isAnonymous() && !type.isLocal()) byName.put(type.getErasure().getQualifiedName(), type.getTypeDeclaration());
+		List<String> lines;
+		try {
+			lines = Files.readAllLines(Path.of(file));
+		} catch (IOException e) {
+			throw new java.io.UncheckedIOException(e);
+		}
+		for (String line : lines) {
+			String[] words = line.replaceAll("#.*", "").strip().split("\\s+");
+			if (words[0].isEmpty()) continue;
+			int dot = words[1].lastIndexOf('.');
+			ITypeBinding constants = byName.get(words[1].substring(0, dot));
+			String prefix = words[1].substring(dot + 1);
+			if (constants == null) throw new IllegalArgumentException("Enum " + words[0] + ": no type " + words[1].substring(0, dot));
+			List<IVariableBinding> members = Arrays.stream(constants.getDeclaredFields())
+					.filter(f -> f.getName().startsWith(prefix) && Modifier.isPublic(f.getModifiers() | (constants.isInterface() ? Modifier.PUBLIC : 0)) && f.getConstantValue() instanceof Number)
+					.sorted(Comparator.<IVariableBinding>comparingLong(f -> ((Number) f.getConstantValue()).longValue()).thenComparing(IVariableBinding::getName)).toList();
+			if (members.isEmpty()) throw new IllegalArgumentException("Enum " + words[0] + ": no constants " + words[1] + "*");
+			List<Use> uses = new ArrayList<>();
+			for (int i = 2; i < words.length; i++) uses.addAll(uses(byName, words[i]));
+			enums.add(new EnumOfConstants(words[0], prefix, constants, members, uses));
+		}
+	}
+
+	private List<Use> uses(Map<String, ITypeBinding> byName, String word) {
+		int colon = word.indexOf(':');
+		String at = word.substring(0, colon), parameter = word.substring(colon + 1);
+		ITypeBinding type = byName.get(at);
+		String method = null;
+		if (type == null) {
+			method = at.substring(at.lastIndexOf('.') + 1);
+			type = byName.get(at.substring(0, at.lastIndexOf('.')));
+		}
+		if (type == null || isGeneric(type)) throw new IllegalArgumentException("Enum: no type, or a generic one, for " + word);
+		List<Use> uses = new ArrayList<>();
+		for (IMethodBinding declared : type.getDeclaredMethods()) {
+			if (method == null ? !declared.isConstructor() : !declared.getName().equals(method) || declared.isConstructor()) continue;
+			int index = parameterNames.getOrDefault(declared.getMethodDeclaration().getKey(), List.of()).indexOf(parameter);
+			if (index < 0 || !declared.getParameterTypes()[index].isPrimitive() || Modifier.isStatic(declared.getModifiers()) || declared.getTypeParameters().length > 0) continue;
+			if (!Modifier.isPublic(declared.getModifiers()) && !type.isInterface()) continue;
+			if (properties.setter(declared) != null) throw new IllegalArgumentException("Enum: " + word + " is a property");
+			uses.add(new Use(declared, index));
+		}
+		if (uses.isEmpty()) throw new IllegalArgumentException("Enum: nothing takes " + word);
+		return uses;
 	}
 
 	/** Whether the body uses something else than the parameter by the name "value". */
@@ -688,6 +755,8 @@ public final class Translator {
 				List<String> into = new ArrayList<>();
 				declare(declaration, comments(from, declaration.getName().getStartPosition()), into);
 				for (String text : into) types.append("\n").append(text);
+				for (EnumOfConstants group : enums)
+					if (group.constants().getKey().equals(declaration.resolveBinding().getKey())) types.append("\n").append(enumeration(group));
 				from = declaration.getStartPosition() + declaration.getLength();
 			}
 			StringBuilder all = new StringBuilder(header);
@@ -950,8 +1019,8 @@ public final class Translator {
 			}
 			String text = body(name, type, body, from, node.getStartPosition() + node.getLength());
 			boolean isInterface = type.isInterface();
-			if (isInterface && AWAIT) text += awaiter(type);
-			if (EVENTS) text += eventMembers(type) + handlers(type);
+			String added = (isInterface && AWAIT ? awaiter(type) : "") + (EVENTS ? eventMembers(type) + handlers(type) : "") + enumConstructors(type);
+			if (!added.isEmpty()) text += indent(added);
 			boolean hasAbstract = type.isEnum() && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isAbstract(m.getModifiers()));
 			String kind = isInterface ? "interface " : (Modifier.isAbstract(type.getModifiers()) || hasAbstract ? "abstract " : Modifier.isFinal(type.getModifiers()) && !type.isEnum() ? "sealed " : "") + "class ";
 			String visible = VISIBILITY[typeVisibility.getOrDefault(type.getKey(), INTERNAL)] + " ";
@@ -1017,6 +1086,55 @@ public final class Translator {
 				}
 			}
 			return "";
+		}
+
+		/** The parameters of a method with one of them as the enum, and what to pass on for them. */
+		private String[] taking(EnumOfConstants group, Use use) {
+			IMethodBinding method = use.method().getMethodDeclaration();
+			List<String> names = parameterNames.get(method.getKey()), declared = new ArrayList<>(), passed = new ArrayList<>();
+			for (int i = 0; i < method.getParameterTypes().length; i++) {
+				ITypeBinding parameter = method.getParameterTypes()[i];
+				String name = identifier(names.get(i)), params = method.isVarargs() && i == method.getParameterTypes().length - 1 ? "params " : "";
+				String enumeration = top(namespace(group.constants().getPackage().getName()), group.name(), false);
+				declared.add(params + (i == use.parameter() ? enumeration : type(parameter)) + " " + name);
+				passed.add(i == use.parameter() ? "(" + type(parameter) + ")" + name : name);
+			}
+			return new String[] {String.join(", ", declared), String.join(", ", passed)};
+		}
+
+		private String enumeration(EnumOfConstants group) {
+			String underlying = type(group.members().getFirst().getType());
+			StringBuilder all = new StringBuilder("/// <summary>The constants " + group.prefix() + "* of Java.</summary>\npublic enum " + group.name()
+					+ (underlying.equals("int") ? "" : " : " + underlying) + " {\n");
+			for (IVariableBinding member : group.members()) {
+				String rest = member.getName().substring(group.prefix().length());
+				long value = ((Number) member.getConstantValue()).longValue();
+				all.append("\t/// <summary>" + member.getName() + "</summary>\n\t" + constantCase(rest.isEmpty() || Character.isDigit(rest.charAt(0)) ? member.getName() : rest)
+						+ " = " + (underlying.equals("byte") ? value & 0xff : value) + ",\n");
+			}
+			all.append("}\n");
+			StringBuilder extensions = new StringBuilder();
+			for (Use use : group.uses()) {
+				IMethodBinding method = use.method().getMethodDeclaration();
+				if (method.isConstructor()) continue;
+				String[] parameters = taking(group, use);
+				extensions.append("\t/// <summary>As the method that takes the number.</summary>\n\tpublic static " + (method.getReturnType().getName().equals("void") ? "void" : type(method.getReturnType()))
+						+ " " + methodName(method) + "(this " + type(method.getDeclaringClass()) + " self, " + parameters[0] + ") => self." + methodName(method) + "(" + parameters[1] + ");\n");
+			}
+			if (!extensions.isEmpty()) all.append("\npublic static class " + group.name() + "Extensions {\n" + extensions + "}\n");
+			return all.toString();
+		}
+
+		/** A constructor cannot be added from outside, so those that take an enum are members. */
+		private String enumConstructors(ITypeBinding type) {
+			StringBuilder all = new StringBuilder();
+			for (EnumOfConstants group : enums)
+				for (Use use : group.uses()) {
+					if (!use.method().isConstructor() || !use.method().getDeclaringClass().getKey().equals(type.getKey())) continue;
+					String[] parameters = taking(group, use);
+					all.append("\n/// <summary>As the constructor that takes the number.</summary>\npublic " + typeName(type) + "(" + parameters[0] + ") : this(" + parameters[1] + ") { }\n");
+				}
+			return all.toString();
 		}
 
 		private String handler(IMethodBinding told) {

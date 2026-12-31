@@ -68,9 +68,10 @@ Each way in which the C# is written as C# rather than as Java is a style of its 
   Constants   constants and enum values are named as in C#: MaxValue for MAX_VALUE
   Events      listeners can be added as handlers of events
   Interfaces  the names of interfaces begin with I
+  Enums       groups of constants that -enums names get enums, and overloads that take them
 #>
-function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [hashtable]$style = @{}) {
-    $styles = 'Properties', 'XmlDocs', 'Await', 'Constants', 'Events', 'Interfaces'
+function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [hashtable]$style = @{}, [string]$enums) {
+    $styles = 'Properties', 'XmlDocs', 'Await', 'Constants', 'Events', 'Interfaces', 'Enums'
     foreach ($name in $style.Keys) { if ($name -notin $styles) { throw "There is no style $name; there are $($styles -join ', ')." } }
     $off = @($styles.Where({ $style.ContainsKey($_) -and -not $style[$_] }))
     $properties = 'Properties' -in $off ? @() : @($roots.Keys)
@@ -82,7 +83,7 @@ function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [strin
     Invoke-Program java '-Xmx6g' '-cp' $converter sharpen.Desugar $java $classes
     Invoke-Javac $java "$work/checked" $classes
     Clear-Folder $target
-    Invoke-Program java '-Xmx8g' "-Droots=$($roots.GetEnumerator().ForEach({ "$($_.Key)=$($_.Value)" }) -join ',')" "-Donly=$($only -join ',')" "-Dproperties=$($properties -join ',')" "-Dstyle.off=$($off -join ',')" '-cp' $converter sharpen.Translator $java $target $classes
+    Invoke-Program java '-Xmx8g' "-Droots=$($roots.GetEnumerator().ForEach({ "$($_.Key)=$($_.Value)" }) -join ',')" "-Donly=$($only -join ',')" "-Dproperties=$($properties -join ',')" "-Denums=$enums" "-Dstyle.off=$($off -join ',')" '-cp' $converter sharpen.Translator $java $target $classes
 }
 
 <# Copies converted files into one folder for each namespace. #>

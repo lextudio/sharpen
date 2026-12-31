@@ -90,6 +90,7 @@ Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 | `Constants` | Constants and enum values are named as in C#: `MaxValue` for `MAX_VALUE` |
 | `Events` | Listeners can be added as handlers of events |
 | `Interfaces` | The names of interfaces begin with `I` |
+| `Enums` | Groups of constants that a list names get enums, and overloads that take them |
 
 Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
 new version.
@@ -138,6 +139,20 @@ left out where its name is taken.
 `SessionListener` becomes `ISessionListener`, also a nested one. An interface keeps its name where the new one is a type beside it or an interface
 of .NET such as `IDisposable`. The names that the support library gives (`GetSimpleName`) are still those of Java. The files keep the names of
 the Java sources.
+
+### Enums
+
+Java passes many choices as `int`. Which constants belong together and what takes them cannot be found out, so a library lists it in a file that it
+gives to `Convert-Java -enums`, one line for each enum: its name, `Class.PREFIX` of the constants, and the parameters that take them, as
+`Class.method:parameter` or, for constructors, `Class:parameter`:
+
+```
+SshDisconnectReason org.apache.sshd.common.SshConstants.SSH2_DISCONNECT_ org.apache.sshd.common.session.Session.disconnect:reason org.apache.sshd.common.SshException:disconnectCode
+```
+
+The methods that take `int` stay. Beside the class of the constants comes `public enum SshDisconnectReason` and
+`SshDisconnectReasonExtensions` with the overloads; constructors get one in their class. What returns such a value still returns an `int`. A line that
+matches nothing stops the conversion.
 
 ### Time
 
