@@ -52,6 +52,13 @@ a method looks something up by name, take all the names that Java's documentatio
 It compiles, and the rest of the library passes its tests. Signing with SSH keys failed for every key until a test called it. Let each feature run
 against the real program once before you publish it.
 
+### `InvalidCastException`, or an `instanceof` that is never true
+
+Java does not look at type arguments at run time, C# does. `x instanceof Consumer<?>` cannot become `x is Consumer<object>`, which is false for a
+`Consumer<bool?>`, and a cast to `Map<object, object>` fails for a map of strings. The converter takes the arguments from the type of the operand, or
+uses any argument for a parameter that is only given back, and otherwise stops with "C# cannot test or cast to". Then say the arguments in the Java
+source, or ask something else: a marker interface, or a member that the type gets for it.
+
 ### `ServiceLoader` finds nothing
 
 There is no lookup by name or by reflection, so that programs can be trimmed and compiled ahead (iOS). Whatever the Java library finds that way has

@@ -22,6 +22,8 @@ public final class Translator {
 	/** Static classes with the methods that the .NET type does not have. */
 	private static final Map<String, String> HELPERS = new HashMap<>();
 	private static final Set<String> VARIANT = Set.of("java.util.Comparator", "java.lang.Comparable", "java.lang.Iterable", "java.util.Iterator", "java.util.concurrent.Callable");
+	/** Those of the support library that C# converts to the same of a base type. */
+	private static final Set<String> COVARIANT = Set.of("java.lang.Iterable", "java.util.Iterator", "java.util.concurrent.Callable", "java.util.function.Supplier");
 	private static final Set<String> KEYWORDS = Set.of(("abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false "
 			+ "finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed "
 			+ "short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while").split(" "));
@@ -1322,7 +1324,7 @@ public final class Translator {
 				}
 				case EnhancedForStatement s -> {
 					IVariableBinding variable = s.getParameter().resolveBinding();
-					String name = local(variable), type = type(variable.getType()), body = loop(s, s.getBody());
+					String name = local(variable), type = isElementOpened(variable.getType(), s.getExpression()) ? "var" : type(variable.getType()), body = loop(s, s.getBody());
 					if (isAssigned(variable, s.getBody())) {
 						body = "{\n\t" + type + " " + name + " = " + name + "_each;\n" + body.substring(2);
 						name += "_each";
@@ -1657,11 +1659,11 @@ public final class Translator {
 					ITypeBinding type = n.getRightOperand().resolveBinding();
 					if (qualified(type).equals("java.lang.RuntimeException")) yield "Sharpen.Throwables.IsRuntime(" + expression(n.getLeftOperand()) + ")";
 					if (qualified(type).equals("java.lang.Error")) yield "Sharpen.Throwables.IsError(" + expression(n.getLeftOperand()) + ")";
-					yield atom(n.getLeftOperand()) + " is " + type(type).replace("?", "");
+					yield atom(n.getLeftOperand()) + " is " + meant(n, type, n.getLeftOperand()).replace("?", "");
 				}
 				case PatternInstanceofExpression n -> {
 					IVariableBinding variable = ((TypePattern) n.getPattern()).getPatternVariable2().resolveBinding();
-					String is = atom(n.getLeftOperand()) + " is " + type(variable.getType()).replace("?", "") + " " + local(variable);
+					String is = atom(n.getLeftOperand()) + " is " + meant(n, variable.getType(), n.getLeftOperand()).replace("?", "") + " " + local(variable);
 					yield qualified(variable.getType()).equals("java.lang.RuntimeException") ? "(" + is + " && Sharpen.Throwables.IsRuntime(" + local(variable) + "))" : qualified(variable.getType()).equals("java.lang.Error") ? "(" + is + " && Sharpen.Throwables.IsError(" + local(variable) + "))" : is;
 				}
 				case CastExpression n -> cast(n);
@@ -1764,7 +1766,66 @@ public final class Translator {
 			}
 			if (value instanceof LambdaExpression || value instanceof MethodReference) return expression(value);
 			boolean viaObject = to.isTypeVariable() || from.isTypeVariable() || from.isCapture() || (isGeneric(to) || isGeneric(from)) && !from.isAssignmentCompatible(to);
-			return "(" + type(to) + ")" + (viaObject ? "(object)" : "") + atom(value);
+			return "(" + meant(node, to, value) + ")" + (viaObject ? "(object)" : "") + atom(value);
+		}
+
+		/**
+		 * A loop variable with a raw type or wildcards: foreach of C# casts each element to the type that is written, which fails where the
+		 * elements have other arguments. The element's own type does not.
+		 */
+		private boolean isElementOpened(ITypeBinding declared, Expression sequence) {
+			if (!declared.isRawType() && Arrays.stream(declared.getTypeArguments()).noneMatch(ITypeBinding::isWildcardType)) return false;
+			ITypeBinding of = sequence.resolveTypeBinding();
+			if (of.isArray()) return of.getComponentType().getErasure().getKey().equals(declared.getErasure().getKey());
+			return supertypes(of).stream().anyMatch(t -> qualified(t).equals("java.lang.Iterable") && t.getTypeArguments().length == 1
+					&& t.getTypeArguments()[0].getErasure().getKey().equals(declared.getErasure().getKey()));
+		}
+
+		/**
+		 * The type that a test or a cast of Java means by a raw type or one with wildcards. Java does not look at the arguments, C# does: they
+		 * have to be those that the object has. The type of the operand says them; else any will do for a parameter that is only given back.
+		 */
+		private String meant(ASTNode node, ITypeBinding to, Expression operand) {
+			ITypeBinding declaration = to.getTypeDeclaration();
+			if (to.isArray() || !isGeneric(to) || TYPES.containsKey(qualified(to))) return type(to);
+			ITypeBinding[] parameters = declaration.getTypeParameters(), arguments = to.getTypeArguments();
+			if (!to.isRawType() && Arrays.stream(arguments).noneMatch(ITypeBinding::isWildcardType)) return type(to);
+			ITypeBinding from = operand.resolveTypeBinding();
+			if (from.isNullType()) return type(to);
+			Map<String, ITypeBinding> said = new HashMap<>();
+			List<ITypeBinding> own = supertypes(from);
+			for (ITypeBinding above : supertypes(declaration))
+				for (ITypeBinding other : own) {
+					if (!other.getErasure().getKey().equals(above.getErasure().getKey())) continue;
+					ITypeBinding[] mine = above.isGenericType() ? above.getTypeParameters() : above.getTypeArguments(), theirs = other.getTypeArguments();
+					for (int i = 0; i < mine.length && i < theirs.length; i++)
+						if (mine[i].isTypeVariable()) said.putIfAbsent(mine[i].getKey(), theirs[i]); // A wildcard of the operand means its bound, as in its own type.
+				}
+			Set<Integer> back = declaration.isInterface() ? given(declaration) : Set.of();
+			List<String> all = new ArrayList<>();
+			for (int i = 0; i < parameters.length; i++) {
+				ITypeBinding argument = to.isRawType() ? null : arguments[i];
+				ITypeBinding known = argument != null && !argument.isWildcardType() ? argument : said.get(parameters[i].getKey());
+				if (known == null) {
+					if (!back.contains(i) && !(i == 0 && COVARIANT.contains(qualified(to))))
+						throw new IllegalStateException(ast.getLineNumber(node.getStartPosition()) + ": C# cannot test or cast to " + to.getName()
+								+ " without knowing its arguments; say them or ask something else in the patch: " + node);
+					known = argument != null && argument.getBound() != null ? argument.getBound() : parameters[i].getErasure();
+				}
+				all.add(type(known));
+			}
+			return named(to, "") + "<" + String.join(", ", all) + ">";
+		}
+
+		private static List<ITypeBinding> supertypes(ITypeBinding type) {
+			List<ITypeBinding> all = new ArrayList<>(List.of(type));
+			for (int i = 0; i < all.size(); i++) {
+				ITypeBinding at = all.get(i);
+				if (at.isTypeVariable() || at.isCapture() || at.isWildcardType()) all.addAll(List.of(at.getTypeBounds()));
+				if (at.getSuperclass() != null) all.add(at.getSuperclass());
+				all.addAll(List.of(at.getInterfaces()));
+			}
+			return all;
 		}
 
 		private String array(ArrayCreation node, ITypeBinding type) {
