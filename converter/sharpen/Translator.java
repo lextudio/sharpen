@@ -74,6 +74,8 @@ public final class Translator {
 	private static final boolean XML_DOCS = on("XmlDocs");
 	/** Whether constants are named as those of C# are: MaxValue rather than MAX_VALUE. */
 	private static final boolean CONSTANTS = on("Constants");
+	/** Whether listeners can be added as handlers of events. */
+	private static final boolean EVENTS = on("Events");
 	/** Whether "await" can wait for the futures of the library. */
 	private static final boolean AWAIT = on("Await");
 	private final Set<String> missing = new TreeSet<>();
@@ -440,6 +442,72 @@ public final class Translator {
 		return KEYWORDS.contains(name) ? "@" + name : name;
 	}
 
+	/** An event of C# that stands for one method of the listener that "add" takes; "remove" is null where "add" returns what removes it. */
+	private record Event(String name, IMethodBinding told, IMethodBinding add, IMethodBinding remove) {
+	}
+
+	/** The methods of a listener: an interface that is only told things, so that a handler of an event can take the place of each. Else nothing. */
+	private static List<IMethodBinding> told(ITypeBinding listener) {
+		ITypeBinding declaration = listener.getTypeDeclaration();
+		if (!declaration.isInterface() || !declaration.isFromSource() || !declaration.getName().endsWith("Listener") || declaration.getTypeParameters().length > 0
+				|| !Modifier.isPublic(declaration.getModifiers()) && !isInInterface(declaration)) return List.of();
+		List<ITypeBinding> all = new ArrayList<>(allBases(declaration));
+		all.addFirst(declaration);
+		List<IMethodBinding> methods = new ArrayList<>();
+		for (ITypeBinding type : all) {
+			for (IMethodBinding method : type.getDeclaredMethods()) {
+				if (Modifier.isStatic(method.getModifiers()) || isOfObject(method)) continue;
+				if (!method.getReturnType().getName().equals("void") || method.getTypeParameters().length > 0) return List.of();
+				if (methods.stream().noneMatch(m -> m.isSubsignature(method))) methods.add(method);
+			}
+		}
+		return methods;
+	}
+
+	/** The events that a type gets: those of the listeners that it, and no base of its kind, can add and remove. */
+	private List<Event> events(ITypeBinding type) {
+		List<Event> events = new ArrayList<>();
+		if (!EVENTS || type.isAnonymous() || type.isLocal() || type.isEnum() || !type.isFromSource()) return events;
+		List<ITypeBinding> bases = new ArrayList<>(allBases(type));
+		bases.removeIf(base -> base.isInterface() != type.isInterface());
+		for (IMethodBinding add : type.getDeclaredMethods()) {
+			if (!add.getName().matches("add\\w*Listener") || add.getParameterTypes().length != 1 || Modifier.isStatic(add.getModifiers())) continue;
+			if (!Modifier.isPublic(add.getModifiers()) && !type.isInterface()) continue;
+			if (bases.stream().anyMatch(base -> Arrays.stream(base.getDeclaredMethods()).anyMatch(m -> add.isSubsignature(m)))) continue;
+			ITypeBinding listener = add.getParameterTypes()[0];
+			IMethodBinding remove = null;
+			if (add.getReturnType().getName().equals("void")) {
+				List<ITypeBinding> all = new ArrayList<>(allBases(type));
+				all.addFirst(type);
+				String name = "remove" + add.getName().substring(3);
+				remove = all.stream().flatMap(t -> Arrays.stream(t.getDeclaredMethods())).filter(m -> m.getName().equals(name) && m.getParameterTypes().length == 1
+						&& m.getParameterTypes()[0].isEqualTo(listener)).findFirst().orElse(null);
+				if (remove == null) continue;
+			} else if (Arrays.stream(add.getReturnType().getDeclaredMethods()).noneMatch(m -> m.getName().equals("remove") && m.getParameterTypes().length == 0)) {
+				continue;
+			}
+			for (IMethodBinding method : told(listener)) events.add(new Event(eventName(method), method, add, remove));
+		}
+		if (events.isEmpty()) return events;
+		Set<String> taken = new HashSet<>();
+		taken.add(simple(type));
+		List<ITypeBinding> all = new ArrayList<>(allBases(type));
+		all.add(type);
+		for (ITypeBinding one : all) {
+			for (IMethodBinding method : one.getDeclaredMethods()) if (!method.isConstructor()) taken.add(methodName(method));
+			for (IVariableBinding field : one.getDeclaredFields()) taken.add(fieldName(field));
+			for (ITypeBinding nested : one.getDeclaredTypes()) taken.add(simple(nested));
+		}
+		events.removeIf(event -> !taken.add(event.name()));
+		return events;
+	}
+
+	/** "onRefsChanged" is the event "RefsChanged". */
+	private String eventName(IMethodBinding told) {
+		String name = told.getName();
+		return pascal(name.length() > 2 && name.startsWith("on") && Character.isUpperCase(name.charAt(2)) ? name.substring(2) : name);
+	}
+
 	/** What C# calls the field. It depends on its type and the bases of that only, so that all conversions that see the type agree. */
 	private String fieldName(IVariableBinding field) {
 		IVariableBinding declaration = field.getVariableDeclaration();
@@ -752,6 +820,7 @@ public final class Translator {
 				for (IMethodBinding method : type.getDeclaredMethods()) if (!method.isConstructor()) of.memberNames.add(methodName(method));
 				for (IVariableBinding field : type.getDeclaredFields()) of.memberNames.add(fieldName(field));
 				for (ITypeBinding nested : type.getDeclaredTypes()) of.typeNames.add(simple(nested));
+				for (Event event : events(type)) of.memberNames.add(event.name());
 			}
 		}
 
@@ -858,6 +927,7 @@ public final class Translator {
 			String text = body(name, type, body, from, node.getStartPosition() + node.getLength());
 			boolean isInterface = type.isInterface();
 			if (isInterface && AWAIT) text += awaiter(type);
+			if (EVENTS) text += eventMembers(type) + handlers(type);
 			boolean hasAbstract = type.isEnum() && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isAbstract(m.getModifiers()));
 			String kind = isInterface ? "interface " : (Modifier.isAbstract(type.getModifiers()) || hasAbstract ? "abstract " : Modifier.isFinal(type.getModifiers()) && !type.isEnum() ? "sealed " : "") + "class ";
 			String visible = VISIBILITY[typeVisibility.getOrDefault(type.getKey(), INTERNAL)] + " ";
@@ -922,6 +992,41 @@ public final class Translator {
 				}
 			}
 			return "";
+		}
+
+		private String handler(IMethodBinding told) {
+			List<String> types = Arrays.stream(told.getParameterTypes()).map(this::type).toList();
+			return "System.Action" + (types.isEmpty() ? "" : "<" + String.join(", ", types) + ">");
+		}
+
+		/** The events of a type, each of which adds a listener that calls the handler. */
+		private String eventMembers(ITypeBinding type) {
+			StringBuilder all = new StringBuilder();
+			for (Event event : events(type)) {
+				String listener = type(event.add().getParameterTypes()[0]), add = methodName(event.add());
+				String listen = "var listener = new " + listener + ".Handlers { When" + event.name() + " = value };\n\t\t"
+						+ (event.remove() == null ? "return " + add + "(listener).Remove;" : add + "(listener);\n\t\treturn () => " + methodName(event.remove()) + "(listener);");
+				all.append("\n/// <summary>Raised where <see cref=\"" + add + "\"/> would tell a listener.</summary>\n" + (type.isInterface() ? "" : "public ") + "event " + handler(event.told()) + " " + event.name()
+						+ " {\n\tadd => Sharpen.Events.Add(this, \"" + event.name() + "\", value, () => {\n\t\t" + listen + "\n\t});\n\tremove => Sharpen.Events.Remove(this, \"" + event.name() + "\", value);\n}\n");
+			}
+			return all.toString();
+		}
+
+		/** For a listener, a class that calls what it was given, so that only what one cares about has to be written. */
+		private String handlers(ITypeBinding type) {
+			List<IMethodBinding> methods = told(type);
+			if (methods.isEmpty() || !type.isInterface()) return "";
+			StringBuilder members = new StringBuilder();
+			Set<String> names = new HashSet<>();
+			for (IMethodBinding method : methods) {
+				String field = "When" + eventName(method), called = methodName(method);
+				if (!names.add(field)) return "";
+				ITypeBinding[] types = method.getParameterTypes();
+				String parameters = IntStream.range(0, types.length).mapToObj(i -> type(types[i]) + " a" + i).collect(Collectors.joining(", "));
+				String arguments = IntStream.range(0, types.length).mapToObj(i -> "a" + i).collect(Collectors.joining(", "));
+				members.append("\tpublic " + handler(method) + " " + field + " { get; set; }\n\tpublic void " + called + "(" + parameters + ") => " + field + "?.Invoke(" + arguments + ");\n");
+			}
+			return "\n/// <summary>A listener that calls what it is given.</summary>\npublic sealed class Handlers : " + type(type) + " {\n" + members + "}\n";
 		}
 
 		/** A class that calls a function, as an interface cannot be written as one in C#. */

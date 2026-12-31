@@ -66,9 +66,10 @@ Each way in which the C# is written as C# rather than as Java is a style of its 
   XmlDocs     Javadoc comments become XML documentation
   Await       "await" can wait for futures that tell a listener when they are done
   Constants   constants and enum values are named as in C#: MaxValue for MAX_VALUE
+  Events      listeners can be added as handlers of events
 #>
 function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [hashtable]$style = @{}) {
-    $styles = 'Properties', 'XmlDocs', 'Await', 'Constants'
+    $styles = 'Properties', 'XmlDocs', 'Await', 'Constants', 'Events'
     foreach ($name in $style.Keys) { if ($name -notin $styles) { throw "There is no style $name; there are $($styles -join ', ')." } }
     $off = @($styles.Where({ $style.ContainsKey($_) -and -not $style[$_] }))
     $properties = 'Properties' -in $off ? @() : @($roots.Keys)

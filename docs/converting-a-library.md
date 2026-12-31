@@ -88,6 +88,7 @@ Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 | `XmlDocs` | Javadoc becomes the XML documentation that editors show |
 | `Await` | `await` can wait for the library's futures |
 | `Constants` | Constants and enum values are named as in C#: `MaxValue` for `MAX_VALUE` |
+| `Events` | Listeners can be added as handlers of events |
 
 Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
 new version.
@@ -117,6 +118,19 @@ key that is not there, where `map.Get(key)` gives null. A `Set` is not an `ISet<
 keeps its Java name where the new one is taken, as by a method or by another constant. `Name()` and `ValueOf()` of an enum, and the reflection of the
 support library, still know the Java names (`[Sharpen.JavaName]`). Code that reflects with `System.Reflection` sees the new ones. The constants of the
 support library itself, as `TimeUnit.SECONDS`, keep their names.
+
+### Events
+
+A listener is a public interface named `...Listener` whose methods return nothing. Where a type has `addXListener(L)` together with
+`removeXListener(L)`, or an `add` that returns an object with `remove()`, it gets one event for each method of `L`:
+
+```csharp
+session.SessionClosed += closed => Console.WriteLine("closed");
+repository.ListenerList.RefsChanged += change => Reload();
+```
+
+`-=` removes what `+=` added. The interfaces stay, and each has a class `Handlers` for those who want one listener for several methods. An event is
+left out where its name is taken.
 
 ### Time
 
