@@ -86,6 +86,7 @@ Convert-Java $java $classes $roots $target -style @{ XmlDocs = $false }
 |---|---|
 | `Properties` | getters and setters become properties |
 | `XmlDocs` | Javadoc becomes the XML documentation that editors show |
+| `Await` | `await` can wait for the library's futures |
 
 Turning a style on or off can change the public interface of the library: code that uses it has to be adapted, and a published package needs a
 new version.
@@ -96,6 +97,18 @@ The documentation of types and members is written as `///` comments; `{@link}`, 
 XML documentation, and simple HTML too. A reference to something that C# cannot name stays text. To give the documentation to users of the
 library, its project needs `<GenerateDocumentationFile>true</GenerateDocumentationFile>`; the warnings that the original text causes are CS0419
 (a link to one of several overloads), CS1573 (not every parameter is described) and CS1591 (no comment at all).
+
+### Await
+
+A future that is an interface `F<T>` with `addListener(L<T>)`, where `L` is a functional interface that is told the `T`, can be awaited. Where an
+interface for one kind of result also has `verify()`, `await` gives what that returns and throws what it throws:
+
+```csharp
+ClientSession session = (await client.Connect("ada", "example.com", 22)).Session;
+await session.Auth();
+```
+
+A `java.util.concurrent.Future` can be awaited with or without this style, through the support library (`using Sharpen;`).
 
 ### Properties
 

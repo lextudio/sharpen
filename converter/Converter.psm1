@@ -64,9 +64,10 @@ converted before, whose sources have to be there because they decide names.
 Each way in which the C# is written as C# rather than as Java is a style of its own, on unless $style turns it off: @{ XmlDocs = $false }.
   Properties  getters and setters of the packages of $roots become properties
   XmlDocs     Javadoc comments become XML documentation
+  Await       "await" can wait for futures that tell a listener when they are done
 #>
 function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [hashtable]$style = @{}) {
-    $styles = 'Properties', 'XmlDocs'
+    $styles = 'Properties', 'XmlDocs', 'Await'
     foreach ($name in $style.Keys) { if ($name -notin $styles) { throw "There is no style $name; there are $($styles -join ', ')." } }
     $off = @($styles.Where({ $style.ContainsKey($_) -and -not $style[$_] }))
     $properties = 'Properties' -in $off ? @() : @($roots.Keys)

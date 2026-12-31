@@ -72,6 +72,8 @@ public final class Translator {
 			"java.io.FileNotFoundException", "java.io.EOFException");
 	/** Whether Javadoc becomes documentation of C#. */
 	private static final boolean XML_DOCS = on("XmlDocs");
+	/** Whether "await" can wait for the futures of the library. */
+	private static final boolean AWAIT = on("Await");
 	private final Set<String> missing = new TreeSet<>();
 	private final Set<String> takenValue = new HashSet<>();
 	private final Map<String, Properties.Effects> effects = new HashMap<>();
@@ -794,6 +796,7 @@ public final class Translator {
 			}
 			String text = body(name, type, body, from, node.getStartPosition() + node.getLength());
 			boolean isInterface = type.isInterface();
+			if (isInterface && AWAIT) text += awaiter(type);
 			boolean hasAbstract = type.isEnum() && Arrays.stream(type.getDeclaredMethods()).anyMatch(m -> Modifier.isAbstract(m.getModifiers()));
 			String kind = isInterface ? "interface " : (Modifier.isAbstract(type.getModifiers()) || hasAbstract ? "abstract " : Modifier.isFinal(type.getModifiers()) && !type.isEnum() ? "sealed " : "") + "class ";
 			String visible = VISIBILITY[typeVisibility.getOrDefault(type.getKey(), INTERNAL)] + " ";
@@ -825,6 +828,39 @@ public final class Translator {
 			String rest = body.substring(0, made.start()) + body.substring(made.end());
 			rest = rest.replaceAll("(?m)^(\tinternal readonly .+) (outer_|val_\\w+);$", "$1 $2 = $2;");
 			return new String[] {"(" + made.group(1) + ")", first + "(" + made.group(2) + ")" + bases.substring(first.length()), rest};
+		}
+
+		/**
+		 * For a future that tells listeners when it is done, what "await" needs. Such a future is an interface F&lt;T&gt; with addListener(L&lt;T&gt;), where L
+		 * calls a function with the T. An interface for one kind of result, which also has verify(), gives what that returns, or throws.
+		 */
+		private String awaiter(ITypeBinding type) {
+			List<ITypeBinding> all = new ArrayList<>(allBases(type));
+			all.add(type);
+			for (ITypeBinding base : all) {
+				ITypeBinding declaration = base.getTypeDeclaration();
+				if (!declaration.isFromSource() || declaration.getTypeParameters().length != 1) continue;
+				for (IMethodBinding add : declaration.getDeclaredMethods()) {
+					if (!add.getName().equals("addListener") || add.getParameterTypes().length != 1) continue;
+					ITypeBinding listener = add.getParameterTypes()[0];
+					IMethodBinding told = listener.getFunctionalInterfaceMethod();
+					if (told == null || told.getParameterTypes().length != 1 || !told.getParameterTypes()[0].isTypeVariable() || !listener.getTypeDeclaration().isFromSource()) continue;
+					boolean itself = declaration.getKey().equals(type.getTypeDeclaration().getKey());
+					if (!itself && (base.getTypeArguments().length != 1 || !base.getTypeArguments()[0].getTypeDeclaration().getKey().equals(type.getTypeDeclaration().getKey()))) continue;
+					String future = itself ? declaration.getTypeParameters()[0].getName() : type(type), result = future, take = "future => future";
+					if (!itself) {
+						IMethodBinding verify = null;
+						for (ITypeBinding at : all) for (IMethodBinding method : at.getDeclaredMethods()) if (verify == null && method.getName().equals("verify") && method.getParameterTypes().length == 0) verify = method;
+						if (verify == null) return "";
+						result = type(verify.getReturnType());
+						take = "future => future." + methodName(verify) + "()";
+					}
+					String lambda = type(listener.getTypeDeclaration().getErasure()).replaceAll("<.*", "") + "Lambda<" + future + ">";
+					return "\n/// <summary>Waits until the future is done" + (itself ? "." : ", and throws if it has failed.") + "</summary>\npublic " + (itself ? "" : "new ")
+							+ "System.Runtime.CompilerServices.TaskAwaiter<" + result + "> GetAwaiter() => Sharpen.Awaiting.Of<" + future + ", " + result + ">(done => " + methodName(add) + "(new " + lambda + "(done)), " + take + ");\n";
+				}
+			}
+			return "";
 		}
 
 		/** A class that calls a function, as an interface cannot be written as one in C#. */
