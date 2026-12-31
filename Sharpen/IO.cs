@@ -288,7 +288,7 @@ public class PipedInputStream : InputStream {
 	private bool ended, closed;
 	private void Wait() {
 		try {
-			System.Threading.Monitor.Wait(this);
+			Sharpen.Monitors.Wait(this);
 		} catch (System.Threading.ThreadInterruptedException) {
 			throw new InterruptedIOException();
 		}

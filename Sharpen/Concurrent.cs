@@ -5,8 +5,8 @@ namespace Sharpen;
 
 /// <summary>wait and notify of Java, for the object that is locked.</summary>
 public static class Monitors {
-	public static void Wait(object o) => Monitor.Wait(o);
-	public static void Wait(object o, long millis) => Monitor.Wait(o, millis == 0 ? Timeout.Infinite : (int)System.Math.Min(millis, int.MaxValue));
+	public static void Wait(object o) => Thread.Wait(o, Timeout.Infinite);
+	public static void Wait(object o, long millis) => Thread.Wait(o, millis == 0 ? Timeout.Infinite : (int)System.Math.Min(millis, int.MaxValue));
 	public static void Wait(object o, long millis, int nanos) => Wait(o, nanos > 0 ? millis + 1 : millis);
 	public static void Notify(object o) => Monitor.Pulse(o);
 	public static void NotifyAll(object o) => Monitor.PulseAll(o);
@@ -23,7 +23,10 @@ public class Thread : Runnable {
 	private readonly Runnable body;
 	private UncaughtExceptionHandler handler;
 	private ClassLoader loader = new();
-	private volatile bool interrupted;
+	// The interrupt is that of Java, not of .NET: System.Threading.Thread.Interrupt also breaks a lock statement, and on a
+	// thread of the .NET pool it stays for whatever that thread blocks on next.
+	private int interrupted;
+	private object waitsOn;
 
 	public Thread() => thread = new(Start_);
 	public Thread(Runnable body) : this() => this.body = body;
@@ -51,28 +54,64 @@ public class Thread : Runnable {
 	public virtual void Start() => thread.Start();
 	public virtual ThreadGroup GetThreadGroup() => new("main");
 	public static Thread CurrentThread() => current ??= new Thread(System.Threading.Thread.CurrentThread);
-	public static void Sleep(long millis) => System.Threading.Thread.Sleep((int)millis);
-	public static void Sleep(long millis, int nanos) => System.Threading.Thread.Sleep((int)millis + (nanos > 0 ? 1 : 0));
+	public static void Sleep(long millis) => Nap((int)System.Math.Min(millis, int.MaxValue));
+	public static void Sleep(long millis, int nanos) => Sleep(millis + (nanos > 0 ? 1 : 0));
+	private static void Nap(int millis) {
+		object alone = new();
+		lock (alone) Wait(alone, millis);
+		if (millis == 0) System.Threading.Thread.Yield();
+	}
 	/// <summary>Asks whether the thread was interrupted, and forgets it.</summary>
-	public static bool Interrupted() {
-		Thread t = CurrentThread();
-		if (!t.interrupted) return false;
-		t.interrupted = false;
-		try {
-			System.Threading.Thread.Sleep(0);
-		} catch (ThreadInterruptedException) { }
-		return true;
-	}
+	public static bool Interrupted() => Interlocked.Exchange(ref CurrentThread().interrupted, 0) != 0;
 	public virtual void Interrupt() {
-		interrupted = true;
-		thread.Interrupt();
+		Interlocked.Exchange(ref interrupted, 1);
+		object on = Volatile.Read(ref waitsOn);
+		if (on == null) return;
+		// The lock is free once the thread waits. Another thread takes it when it cannot be had at once, as this one
+		// may hold a lock that its owner wants.
+		if (Monitor.TryEnter(on)) {
+			try {
+				Monitor.PulseAll(on);
+			} finally {
+				Monitor.Exit(on);
+			}
+		} else {
+			ThreadPool.UnsafeQueueUserWorkItem(static on => { lock (on) Monitor.PulseAll(on); }, on, false);
+		}
 	}
-	public virtual bool IsInterrupted() => interrupted;
+	public virtual bool IsInterrupted() => Volatile.Read(ref interrupted) != 0;
+	/// <summary>Monitor.Wait that an interrupt ends. The others who wait for the object may wake too, as Java allows.</summary>
+	internal static bool Wait(object on, int millis) {
+		Thread t = CurrentThread();
+		Interlocked.Exchange(ref t.waitsOn, on);
+		try {
+			ThrowIfInterrupted();
+			bool woken = Monitor.Wait(on, millis);
+			// A notification that came with the interrupt goes to another one.
+			if (woken && t.IsInterrupted()) Monitor.Pulse(on);
+			ThrowIfInterrupted();
+			return woken;
+		} finally {
+			Volatile.Write(ref t.waitsOn, null);
+		}
+	}
+	/// <summary>Waits in steps, between which an interrupt is seen, for what stays so once it is.</summary>
+	internal static bool Until(System.Func<int, bool> within, int millis) {
+		long end = millis < 0 ? long.MaxValue : System.Environment.TickCount64 + millis;
+		while (true) {
+			ThrowIfInterrupted();
+			long left = end - System.Environment.TickCount64;
+			if (within((int)System.Math.Clamp(left, 0, 50))) return true;
+			if (left <= 0) return false;
+		}
+	}
+	private static void ThrowIfInterrupted() {
+		if (Interrupted()) throw new ThreadInterruptedException();
+	}
 	public bool IsAlive() => thread.IsAlive;
-	public void Join() => thread.Join();
+	public void Join() => Join(0);
 	public void Join(long millis) {
-		if (millis == 0) thread.Join();
-		else thread.Join((int)millis);
+		if (thread.IsAlive) Until(thread.Join, millis == 0 ? Timeout.Infinite : (int)System.Math.Min(millis, int.MaxValue));
 	}
 	public string GetName() => thread.Name ?? "Thread-" + thread.ManagedThreadId;
 	public void SetName(string name) => thread.Name = name;
@@ -199,7 +238,7 @@ public class ReentrantLock : Lock {
 			int held = of.count;
 			of.count = 0;
 			try {
-				return Monitor.Wait(of.monitor, unit == null ? Timeout.Infinite : unit.Wait(time));
+				return Thread.Wait(of.monitor, unit == null ? Timeout.Infinite : unit.Wait(time));
 			} finally {
 				of.count = held;
 			}
@@ -235,7 +274,7 @@ public class ReentrantReadWriteLock(bool fair = false) : ReadWriteLock {
 }
 public class Semaphore(int count) {
 	private readonly SemaphoreSlim slim = new(count);
-	public void Acquire() => slim.Wait();
+	public void Acquire() => Thread.Until(slim.Wait, Timeout.Infinite);
 	public bool TryAcquire() => slim.Wait(0);
 	public void Release() => slim.Release();
 }
@@ -281,7 +320,9 @@ public interface ScheduledFuture<out V> : Future<V> { }
 internal static class Waiting {
 	internal static V For<V>(Task<V> task, int millis) {
 		try {
-			if (!task.Wait(millis)) throw new TimeoutException();
+			// WaitAny, as Task.Wait throws for a failed task, which is as much done as another.
+			if (!task.IsCompleted && !Thread.Until(slice => System.Threading.Tasks.Task.WaitAny([task], slice) == 0, millis)) throw new TimeoutException();
+			task.Wait();
 			return task.Result;
 		} catch (System.AggregateException e) when (e.InnerException is TaskCanceledException) {
 			throw new CancellationException();
@@ -452,11 +493,11 @@ public class ThreadPoolExecutor : ExecutorService {
 							}
 							if (ending && dropLater) waiting.Clear();
 							else {
-								Monitor.Wait(gate, (int)System.Math.Min(wait, int.MaxValue));
+								Thread.Wait(gate, (int)System.Math.Min(wait, int.MaxValue));
 								continue;
 							}
 						}
-						bool more = !ending && (threads.Count <= core ? Monitor.Wait(gate) : Monitor.Wait(gate, idle));
+						bool more = !ending && Thread.Wait(gate, threads.Count <= core ? Timeout.Infinite : idle);
 						if (more || waiting.Count > 0) continue;
 						threads.Remove(me);
 						Monitor.PulseAll(gate);
@@ -520,7 +561,7 @@ public class ThreadPoolExecutor : ExecutorService {
 			while (!ending || threads.Count > 0) {
 				long left = end - Now;
 				if (left <= 0) return false;
-				Monitor.Wait(gate, (int)System.Math.Min(left, int.MaxValue));
+				Thread.Wait(gate, (int)System.Math.Min(left, int.MaxValue));
 			}
 			return true;
 		}
@@ -596,10 +637,11 @@ public class Process(System.Diagnostics.Process process) {
 	public virtual InputStream GetErrorStream() => new NetInputStream(process.StandardError.BaseStream);
 	public virtual OutputStream GetOutputStream() => new BufferedOutputStream(new NetOutputStream(process.StandardInput.BaseStream));
 	public virtual int WaitFor() {
-		process.WaitForExit();
+		Thread.Until(process.WaitForExit, System.Threading.Timeout.Infinite);
+		process.WaitForExit(); // With no time limit it also waits for the output that is being read.
 		return process.ExitCode;
 	}
-	public virtual bool WaitFor(long time, TimeUnit unit) => process.WaitForExit(unit.Wait(time));
+	public virtual bool WaitFor(long time, TimeUnit unit) => Thread.Until(process.WaitForExit, unit.Wait(time));
 }
 public class ProcessBuilder(params string[] command) {
 	private sealed class Variables : HashMap<string, string> { }

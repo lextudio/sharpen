@@ -1,6 +1,7 @@
 name: Build
 
-# A tag also publishes the package. What tests the converter are the libraries that are converted with it.
+# A tag also publishes the package. What tests the converter are the libraries that are converted with it;
+# the tests here are those of the support library.
 on:
   push:
     branches: [master]
@@ -24,6 +25,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
+      - run: dotnet test --project Sharpen.Tests -c Release
       - shell: pwsh
         run: ./pack.ps1 -Tag '${{ github.ref_type == 'tag' && github.ref_name || '' }}'
       # With the .snupkg, which GitHub Packages does not take.
