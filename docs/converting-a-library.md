@@ -75,24 +75,24 @@ together. Convert them at the same commit and with the same patch as the assembl
 
 ## Properties instead of getters and setters
 
-By default the C# keeps Java's shape, `session.GetUsername()` and `channel.SetOut(stream)`. The sixth argument of `Convert-Java` names Java
-packages whose getters and setters become properties, `session.Username` and `channel.Out = stream`:
+The getters and setters of the converted packages become properties: `session.getUsername()` is `session.Username`, and `channel.setOut(stream)`
+is `channel.Out = stream`. To keep Java's shape, pass an empty sixth argument to `Convert-Java`:
 
 ```powershell
-Convert-Java $java $classes @{ 'org.apache.sshd' = 'SshdSharp' } $target @() 'org.apache.sshd'
+Convert-Java $java $classes $roots $target @() @()
 ```
 
-SshdSharp is converted this way. What becomes a property is decided as follows, in `converter/sharpen/Properties.java`:
+What becomes a property is decided as follows, in `converter/sharpen/Properties.java`:
 
 - `getX()`, and `isX()` of a `boolean`, become `X` and `IsX`, together with everything that they override or implement.
+- A switch whose name begins with an order, as `isAllowCreates()` with `setAllowCreates`, loses the `Is`: `AllowCreates`.
 - `setX(v)` becomes the other accessor where it is declared in the same types, with the same modifiers and the type of the getter. Otherwise it
   stays a method.
 - A getter stays a method if it changes something (`getByte()` of a buffer), if its name is taken (by a field, a nested type, another method or a
-  member of `object`), or if one of its declarations is outside the named packages, as `isOpen()` of `java.nio.channels.Channel`.
+  member of `object`), or if one of its declarations is outside the converted packages, as `isOpen()` of `java.nio.channels.Channel`.
 
-Only declarations in the named packages count. A library on top of the converted one must therefore be converted with the same packages named,
-so that its calls and overrides match; what it declares itself stays as it was. Turning this on changes the public interface of the library:
-code that uses it has to be adapted, and a published package needs a new version.
+A library on top of a converted one is converted with the sources of both (see above). The types that are not written are decided about first and
+alone, so that they get the same properties as in their own conversion.
 
 ## Replacing an existing C# library
 

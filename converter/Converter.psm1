@@ -61,8 +61,9 @@ Converts all Java files below $java, which are changed on the way, to C# files b
 $classes is a folder with the compiled classes of what the files use besides Java itself; $roots names the namespaces of their packages:
 @{ 'org.eclipse.jgit' = 'NGit' }. With $only, just the packages that it names are written; the other files are those of libraries that were
 converted before, whose sources have to be there because they decide names.
+Getters and setters of the packages in $properties, which are those of $roots, become C# properties; @() leaves them methods.
 #>
-function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [string[]]$properties) {
+function Convert-Java([string]$java, [string]$classes, [hashtable]$roots, [string]$target, [string[]]$only, [string[]]$properties = @($roots.Keys)) {
     $work = "$PSScriptRoot/work"
     $parser = (Get-Jars ([IO.File]::ReadAllText("$PSScriptRoot/jars.json") | ConvertFrom-Json) "$work/jars") -join [IO.Path]::PathSeparator
     Invoke-Javac "$PSScriptRoot/sharpen" "$work/converter" $parser

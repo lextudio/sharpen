@@ -437,7 +437,7 @@ public final class Translator {
 	/** The packages that are written, with those below them, when the others are in an assembly that exists already. */
 	private static final List<String> ONLY = Arrays.stream(System.getProperty("only", "").split(",")).filter(p -> !p.isEmpty()).toList();
 
-	private static boolean isWritten(String name) {
+	static boolean isWritten(String name) {
 		return ONLY.isEmpty() || ONLY.stream().anyMatch(p -> name.equals(p) || name.startsWith(p + "."));
 	}
 

@@ -1,12 +1,14 @@
 package sharpen;
 
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.eclipse.jdt.core.dom.*;
 
 /**
  * Which getters and setters of Java become properties of C#, for the packages that -Dproperties names. Only the declarations of these packages
- * count, so that a conversion that reads them again, for what is built on them, decides the same.
+ * count. A conversion that reads the sources of a library again, for what is built on it (-Donly), decides about the types that it does not write
+ * first and without the others, as the conversion of the library did.
  *
  * A getter is getX() or a boolean isX(), with all that override it or that one class inherits beside it. It stays a method if one of these is
  * declared elsewhere, as in Java's own library, or if the name of the property is taken. Its setX becomes the other accessor if it is declared in
@@ -23,12 +25,15 @@ final class Properties {
 	record Effects(boolean moves, List<String> calls) {}
 
 	private static final List<String> PACKAGES = Arrays.stream(System.getProperty("properties", "").split(",")).filter(p -> !p.isEmpty()).toList();
+	/** A switch whose name begins with one of these needs no "Is" in C#: isAllowCreates() and setAllowCreates are AllowCreates. */
+	private static final Pattern ORDER = Pattern.compile("is(Add|Advertise|Allow|Append|Apply|Auto|Build|Check|Create|Delete|Detect|Do|Echo|Encrypt|Expect|Export|Fetch|Follow|Force|Ignore|Include|Keep|Log|Prefer|Prune|Read|Record|Remove|Require|Retain|Return|Rewrite|Send|Set|Show|Skip|Sign|Sort|Store|Trust|Update|Use|Verify|Write)\\p{Lu}.*");
 	private static final Set<String> OF_OBJECT = Set.of("Equals", "GetHashCode", "ToString", "MemberwiseClone", "ReferenceEquals", "Finalize");
 	private static final Set<String> OF_EXCEPTION = Set.of("Message", "Data", "Source", "HelpLink", "StackTrace", "InnerException", "TargetSite", "HResult");
 
 	private final Map<String, Property> getters = new HashMap<>(), setters = new HashMap<>();
-	private final Map<String, String> joined = new HashMap<>();
-	private final Map<String, IMethodBinding> found = new LinkedHashMap<>();
+	/** The methods that have been decided about, properties or not. */
+	private final Set<String> decided = new HashSet<>();
+	private Map<String, String> joined;
 
 	/** The property that the method is, or gives a part of: also one of another package that overrides or implements one. */
 	Property getter(IMethodBinding method) {
@@ -141,6 +146,15 @@ final class Properties {
 	Properties(List<ITypeBinding> types, Set<String> blocked, Map<String, Effects> effects) {
 		if (PACKAGES.isEmpty()) return;
 		List<ITypeBinding> asked = types.stream().filter(Properties::isAsked).toList();
+		List<ITypeBinding> before = asked.stream().filter(t -> !Translator.isWritten(t.getTypeDeclaration().getPackage().getName())).toList();
+		if (!before.isEmpty() && before.size() < asked.size()) decide(before, blocked, effects);
+		decide(asked, blocked, effects);
+		System.out.println("Properties: " + getters.values().stream().distinct().count() + " names for " + getters.size() + " getters and " + setters.size() + " setters");
+	}
+
+	private void decide(List<ITypeBinding> asked, Set<String> blocked, Map<String, Effects> effects) {
+		joined = new HashMap<>();
+		Map<String, IMethodBinding> found = new LinkedHashMap<>();
 		Set<String> moving = moving(asked, effects);
 		// Methods with one signature that a type has, its own and those it inherits, are one.
 		for (ITypeBinding type : asked) {
@@ -161,9 +175,19 @@ final class Properties {
 
 		Map<List<IMethodBinding>, String> wanted = new LinkedHashMap<>();
 		for (List<IMethodBinding> group : all.values()) {
+			// What an earlier layer decided holds for those that override it or implement it here.
+			if (group.stream().anyMatch(m -> decided.contains(m.getKey()))) {
+				follow(group, getters);
+				follow(group, setters);
+				continue;
+			}
 			String name = property(group.getFirst());
 			if (name != null && !group.getFirst().getName().startsWith("getNext")
-					&& group.stream().allMatch(m -> isAsked(m.getDeclaringClass()) && isGetter(m) && !moving.contains(m.getKey()))) wanted.put(group, name);
+					&& group.stream().allMatch(m -> isAsked(m.getDeclaringClass()) && isGetter(m) && !moving.contains(m.getKey()))) {
+				String getter = group.getFirst().getName();
+				if (ORDER.matcher(getter).matches() && accessors(group, all.values(), blocked) != null && !isNameOfMethod(getter.substring(2), group)) name = getter.substring(2);
+				wanted.put(group, name);
+			}
 		}
 		// A name that a type with such a method has already for something else.
 		Set<String> taken = new HashSet<>();
@@ -182,6 +206,8 @@ final class Properties {
 						|| Arrays.stream(m.getDeclaringClass().getTypeDeclaration().getTypeParameters()).anyMatch(p -> p.getName().equals(name)));
 				Set<String> own = one.getKey().stream().map(IMethodBinding::getKey).collect(Collectors.toSet());
 				for (ITypeBinding at : closure) {
+					clash |= Arrays.stream(at.getDeclaredMethods()).anyMatch(m -> !own.contains(m.getMethodDeclaration().getKey()) && getters.containsKey(m.getMethodDeclaration().getKey())
+							&& getters.get(m.getMethodDeclaration().getKey()).name().equals(name));
 					clash |= Arrays.stream(at.getDeclaredFields()).anyMatch(f -> f.getName().equals(name));
 					clash |= Arrays.stream(at.getDeclaredTypes()).anyMatch(t -> t.getName().replaceAll("<.*", "").equals(name));
 					// name() of an enum is called on the base class where a property hides it.
@@ -199,7 +225,21 @@ final class Properties {
 			for (IMethodBinding method : one.getKey()) getters.put(method.getKey(), property);
 			if (accessors != null) for (IMethodBinding method : accessors) setters.put(method.getKey(), property);
 		}
-		System.out.println("Properties: " + getters.values().stream().distinct().count() + " names for " + getters.size() + " getters and " + setters.size() + " setters");
+		decided.addAll(found.keySet());
+	}
+
+	private static boolean isNameOfMethod(String name, List<IMethodBinding> group) {
+		return group.stream().anyMatch(one -> closure(one.getDeclaringClass()).stream().anyMatch(at -> Arrays.stream(at.getDeclaredMethods()).anyMatch(m -> !m.isConstructor() && pascal(m.getName()).equals(name))
+				|| Arrays.stream(at.getDeclaredFields()).anyMatch(f -> f.getName().equals(name))));
+	}
+
+	private static void follow(List<IMethodBinding> group, Map<String, Property> accessors) {
+		for (IMethodBinding method : group) {
+			Property property = accessors.get(method.getKey());
+			if (property == null) continue;
+			for (IMethodBinding other : group) accessors.putIfAbsent(other.getKey(), property);
+			return;
+		}
 	}
 
 	/** The group of setters that goes with the getters, or null. */
